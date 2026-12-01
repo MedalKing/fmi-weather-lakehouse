@@ -223,7 +223,7 @@ def test_late_month_leaves_other_months_alone(spark: SparkSession, target: str) 
 def test_merging_a_month_missing_from_bronze_fails(spark: SparkSession, target: str) -> None:
     bronze = month_of_data(spark, JUNE)
     silver.merge_month(spark, bronze, stations(spark), target, JUNE)
-    with pytest.raises(ValueError, match="2025-07 is not in bronze"):
+    with pytest.raises(ValueError, match="2025-07 has no hourly rows in bronze"):
         silver.merge_month(spark, bronze, stations(spark), target, JULY)
     assert silver.read_table(spark, target).count() == 3
 
@@ -249,3 +249,72 @@ def test_flags_look_back_into_the_previous_month(spark: SparkSession, target: st
     # Three hours in July alone are not stuck; with June's last three hours they are six.
     assert [r.qc_flags for r in july] == [["stuck:air_temp_avg_c"]] * 3
     assert {r.hours_since_previous for r in july} == {1}
+
+
+def test_same_load_duplicates_prefer_a_value(spark: SparkSession) -> None:
+    # Same loaded_at and source_sha256: the duplicate shape one file would produce.
+    bronze = bronze_rows(
+        spark,
+        [
+            (KAISANIEMI, hour(JUNE, 0), "TA_PT1H_AVG", None),
+            (KAISANIEMI, hour(JUNE, 0), "TA_PT1H_AVG", 12.3),
+        ],
+    )
+    out = silver.silver_frame(bronze, stations(spark)).collect()
+    assert [r.air_temp_avg_c for r in out] == [12.3]
+
+
+def test_seconds_past_the_hour_are_dropped(spark: SparkSession) -> None:
+    bronze = bronze_rows(
+        spark,
+        [
+            (KAISANIEMI, hour(JUNE, 0), "TA_PT1H_AVG", 9.7),
+            (KAISANIEMI, hour(JUNE, 1) + timedelta(seconds=30), "TA_PT1H_AVG", 9.2),
+        ],
+    )
+    assert silver.silver_frame(bronze, stations(spark)).count() == 1
+
+
+def test_session_time_zone_does_not_matter(spark: SparkSession) -> None:
+    bronze = month_of_data(spark, JUNE)
+
+    def hashes() -> list[tuple[int, int, int]]:
+        rows = silver.silver_frame(bronze, stations(spark)).select(
+            "fmisid", F.unix_micros("ts_utc").alias("us"), "row_hash"
+        )
+        return sorted(tuple(r) for r in rows.collect())
+
+    in_utc = hashes()
+    try:
+        # +05:30: minute() would see every UTC hour as :30.
+        spark.conf.set("spark.sql.session.timeZone", "Asia/Kolkata")
+        in_kolkata = hashes()
+    finally:
+        spark.conf.set("spark.sql.session.timeZone", "UTC")
+    assert len(in_utc) == 3
+    assert in_kolkata == in_utc
+
+
+def test_changed_station_attributes_update_rows(spark: SparkSession, target: str) -> None:
+    bronze = month_of_data(spark, JUNE)
+    silver.merge_month(spark, bronze, stations(spark), target, JUNE)
+    renamed = stations(spark).withColumn(
+        "name", F.when(F.col("fmisid") == KAISANIEMI, "Kaisaniemi").otherwise(F.col("name"))
+    )
+    assert silver.merge_month(spark, bronze, renamed, target, JUNE) == (0, 2, 0)
+
+
+def test_off_the_hour_only_month_fails_and_creates_nothing(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    bronze = bronze_rows(spark, [(KAISANIEMI, hour(JUNE, 0, minute=10), "TA_PT1H_AVG", 9.7)])
+    target = str(tmp_path / "never")
+    with pytest.raises(ValueError, match="2025-06 has no hourly rows"):
+        silver.merge_month(spark, bronze, stations(spark), target, JUNE)
+    assert not Path(target).exists()
+
+
+def test_duplicate_stations_fail(spark: SparkSession, target: str) -> None:
+    doubled = stations(spark).unionByName(stations(spark).where(f"fmisid = {HARMAJA}"))
+    with pytest.raises(ValueError, match=f"duplicate fmisids: \\[{HARMAJA}\\]"):
+        silver.merge_month(spark, month_of_data(spark, JUNE), doubled, target, JUNE)

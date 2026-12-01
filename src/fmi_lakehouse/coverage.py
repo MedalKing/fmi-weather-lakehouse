@@ -51,7 +51,10 @@ def parse(xml: bytes) -> Iterator[Observation]:
             point_id = point.get(_GML_ID, "")
             if not point_id.startswith("point-"):
                 raise ValueError(f"unexpected gml:Point id {point_id!r}")
-            key = _coords(*point.findtext("gml:pos", "", NS).split())
+            pos = point.findtext("gml:pos", "", NS).split()
+            if len(pos) != 2:
+                raise ValueError(f"gml:Point {point_id!r} has position {pos!r}, not lat lon")
+            key = _coords(*pos)
             if key in stations:
                 raise ValueError(f"two stations share the coordinates {key}")
             stations[key] = int(point_id.removeprefix("point-"))
@@ -60,6 +63,8 @@ def parse(xml: bytes) -> Iterator[Observation]:
         if coverage is None:
             raise wfs.WfsResponseError("a wfs:member has no gmlcov:MultiPointCoverage")
         fields = [f.get("name", "") for f in coverage.iterfind(".//swe:field", NS)]
+        if not fields or not all(fields):
+            raise ValueError(f"missing or unnamed swe:field elements: {fields}")
         positions = coverage.findtext(".//gmlcov:positions", "", NS).split()
         values = coverage.findtext(".//gml:doubleOrNilReasonTupleList", "", NS).split()
         if len(positions) % 3:

@@ -127,13 +127,19 @@ def read_stations(spark: SparkSession, path: str) -> DataFrame:
 
 
 def on_the_hour(bronze: DataFrame) -> DataFrame:
-    return bronze.where((F.minute("ts_utc") == 0) & (F.second("ts_utc") == 0))
+    # Epoch arithmetic, not minute()/second(): those use the session time zone, where an
+    # offset like +05:30 would make every UTC hour look like :30.
+    return bronze.where(F.unix_micros("ts_utc") % 3_600_000_000 == 0)
 
 
 def deduplicate(bronze: DataFrame) -> DataFrame:
-    """One row per (fmisid, ts_utc, parameter): the latest load wins."""
+    """One row per (fmisid, ts_utc, parameter): the latest load wins.
+
+    Rows from one file share loaded_at and source_sha256, so duplicates within a file are
+    ordered by value too (non-null first), which keeps the choice deterministic.
+    """
     latest_first = Window.partitionBy("fmisid", "ts_utc", "parameter").orderBy(
-        F.desc("loaded_at"), F.desc("source_sha256")
+        F.desc("loaded_at"), F.desc("source_sha256"), F.col("value").desc_nulls_last()
     )
     return (
         bronze.withColumn("_rank", F.row_number().over(latest_first))
@@ -178,8 +184,9 @@ def with_stations(wide: DataFrame, stations: DataFrame) -> DataFrame:
 
 def _row_hash() -> Column:
     # to_json keeps each value under its column name; hashing the columns directly would
-    # skip nulls and could not tell (null, 1) from (1, null).
-    return F.xxhash64(F.to_json(F.struct(*HASHED_COLUMNS)))
+    # skip nulls and could not tell (null, 1) from (1, null). Timestamps are written in
+    # UTC, so the hash doesn't change with the session time zone.
+    return F.xxhash64(F.to_json(F.struct(*HASHED_COLUMNS), {"timeZone": "UTC"}))
 
 
 def silver_frame(
@@ -214,19 +221,21 @@ def ensure_table(spark: SparkSession, target: str) -> None:
 def month_changes(source: DataFrame, current: DataFrame) -> DataFrame:
     """What MERGE has to apply to turn current (one month of silver) into source.
 
-    Rows of source that are new or whose row_hash differs, plus the rows of current that
-    are no longer in source, with ``_delete`` set.
+    Rows of source that are new or whose row_hash differs, plus the keys of current that
+    are no longer in source, with ``_delete`` set. One full outer join on the keys.
     """
     keys = ["fmisid", "ts_utc"]
-    upserts = source.join(
-        current.select(*keys, "row_hash"), [*keys, "row_hash"], "left_anti"
-    ).withColumn("_delete", F.lit(False))
-    deletes = (
-        current.join(source.select(*keys), keys, "left_anti")
-        .select(*source.columns)
-        .withColumn("_delete", F.lit(True))
+    joined = source.join(
+        current.select(*keys, F.col("row_hash").alias("_current_hash")), keys, "full_outer"
     )
-    return upserts.unionByName(deletes)
+    changed = (
+        F.col("_current_hash").isNull()
+        | F.col("row_hash").isNull()
+        | (F.col("row_hash") != F.col("_current_hash"))
+    )
+    return joined.where(changed).select(
+        *source.columns, F.col("row_hash").isNull().alias("_delete")
+    )
 
 
 class MergeResult(NamedTuple):
@@ -245,24 +254,32 @@ def merge_month(
     """MERGE one month of bronze into silver. Other months are not touched."""
     from delta.tables import DeltaTable
 
+    in_month = f"year = {month.year} AND month = {month.month}"
+    bronze_month = bronze.where(in_month)
+    # Without this, merging a month with no hourly rows in bronze would delete it from
+    # silver. Checked before ensure_table, so a failed call creates nothing.
+    if on_the_hour(bronze_month).isEmpty():
+        raise ValueError(f"{month} has no hourly rows in bronze")
+    _check_unique_stations(stations)
+
     ensure_table(spark, target)
     table = (
         DeltaTable.forPath(spark, target) if _is_path(target) else DeltaTable.forName(spark, target)
     )
-    in_month = f"year = {month.year} AND month = {month.month}"
-    bronze_month = bronze.where(in_month)
-    # Without this, merging a month that isn't in bronze would delete it from silver.
-    if bronze_month.isEmpty():
-        raise ValueError(f"{month} is not in bronze")
     previous = _previous(month)
     context = read_table(spark, target).where(
         f"year = {previous.year} AND month = {previous.month}"
     )
-    changes = month_changes(
-        silver_frame(bronze_month, stations, context), read_table(spark, target).where(in_month)
-    )
-    if changes.isEmpty():
-        return MergeResult(0, 0, 0)
+    source = silver_frame(bronze_month, stations, context)
+    current = read_table(spark, target).where(in_month)
+    if current.isEmpty():
+        # A month not in silver yet (every month of a first load): insert all of it, without
+        # computing changes first.
+        changes = source.withColumn("_delete", F.lit(False))
+    else:
+        changes = month_changes(source, current)
+        if changes.isEmpty():
+            return MergeResult(0, 0, 0)
 
     columns = {c: f"s.{c}" for c in SILVER_SCHEMA.fieldNames()}
     (
@@ -278,7 +295,11 @@ def merge_month(
         .whenNotMatchedInsert(condition="NOT s._delete", values=columns)
         .execute()
     )
-    metrics = table.history(1).select("operationMetrics").first()[0]
+    # The latest MERGE, not simply the latest commit: on Databricks, auto compaction can
+    # commit an OPTIMIZE right after it.
+    metrics = (
+        table.history(10).where(F.col("operation") == "MERGE").select("operationMetrics").first()[0]
+    )
     return MergeResult(
         inserted=int(metrics.get("numTargetRowsInserted", 0)),
         updated=int(metrics.get("numTargetRowsUpdated", 0)),
@@ -290,6 +311,13 @@ def _previous(month: observations.Month) -> observations.Month:
     if month.month == 1:
         return observations.Month(month.year - 1, 12)
     return observations.Month(month.year, month.month - 1)
+
+
+def _check_unique_stations(stations: DataFrame) -> None:
+    duplicates = stations.groupBy("fmisid").count().where(F.col("count") > 1)
+    if not duplicates.isEmpty():
+        ids = [r.fmisid for r in duplicates.limit(10).collect()]
+        raise ValueError(f"the station list has duplicate fmisids: {ids}")
 
 
 def bronze_months(bronze: DataFrame) -> list[observations.Month]:

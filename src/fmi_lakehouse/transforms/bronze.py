@@ -18,6 +18,7 @@ table is skipped unless ``force`` is set.
 from __future__ import annotations
 
 import argparse
+import functools
 import gzip
 import hashlib
 from collections.abc import Iterator
@@ -63,12 +64,16 @@ PARSED_SCHEMA = "fmisid int, ts_utc timestamp, parameter string, value double, y
 BATCH_ROWS = 100_000
 
 
-def parse_batches(batches: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
-    """mapInArrow function: (content, sha256) batches -> PARSED_SCHEMA batches.
+def parse_batches(
+    batches: Iterator[pa.RecordBatch], batch_rows: int = BATCH_ROWS
+) -> Iterator[pa.RecordBatch]:
+    """mapInArrow function: (content, sha256, expected) batches -> PARSED_SCHEMA batches.
 
     Each input row is one gzipped multipointcoverage file. Fails if a file's checksum
-    differs from the manifest's. Output comes in batches of BATCH_ROWS rows, so a month
-    (about 1.7 M rows) never has to fit in memory as Python objects at once.
+    differs from the manifest's, or if it doesn't parse into exactly ``expected`` values
+    (the manifest's station-hours x parameters): an empty result would otherwise replace
+    a loaded month with nothing. Output comes in batches of ``batch_rows`` rows, so a
+    month (about 1.7 M rows) never has to fit in memory as Python objects at once.
     """
     import pyarrow as pa
 
@@ -93,23 +98,33 @@ def parse_batches(batches: Iterator[pa.RecordBatch]) -> Iterator[pa.RecordBatch]
         return batch
 
     columns: list[list] = [[] for _ in schema]
+    fmisids, timestamps, parameters, values, years, months = columns
     for batch in batches:
-        for content, sha256 in zip(
-            batch.column("content").to_pylist(), batch.column("sha256").to_pylist(), strict=True
+        for content, sha256, expected in zip(
+            batch.column("content").to_pylist(),
+            batch.column("sha256").to_pylist(),
+            batch.column("expected").to_pylist(),
+            strict=True,
         ):
             actual = hashlib.sha256(content).hexdigest()
             if actual != sha256:
                 raise ValueError(f"checksum mismatch: manifest {sha256}, file {actual}")
-            for obs in coverage.parse(gzip.decompress(content)):
+            parsed = 0
+            for fmisid, ts, parameter, value in coverage.parse(gzip.decompress(content)):
+                fmisids.append(fmisid)
+                timestamps.append(ts)
+                parameters.append(parameter)
+                values.append(value)
                 # year/month come from the UTC timestamp here, so they don't depend on the
                 # session time zone.
-                for column, value in zip(
-                    columns, (*obs, obs.ts_utc.year, obs.ts_utc.month), strict=True
-                ):
-                    column.append(value)
-                if len(columns[0]) >= BATCH_ROWS:
+                years.append(ts.year)
+                months.append(ts.month)
+                parsed += 1
+                if len(fmisids) >= batch_rows:
                     yield flush(columns)
-    if columns[0]:
+            if parsed == 0 or parsed != expected:
+                raise ValueError(f"parsed {parsed} values, the manifest implies {expected}")
+    if fmisids:
         yield flush(columns)
 
 
@@ -149,7 +164,13 @@ def loaded_checksum(spark: SparkSession, target: str, month: observations.Month)
     return rows[0][0] if len(rows) == 1 else None
 
 
-def month_frame(spark: SparkSession, raw_dir: Path, row: manifest.ManifestRow) -> DataFrame:
+def month_frame(
+    spark: SparkSession,
+    raw_dir: Path,
+    row: manifest.ManifestRow,
+    *,
+    batch_rows: int = BATCH_ROWS,
+) -> DataFrame:
     """The bronze rows for one manifest row, in BRONZE_SCHEMA."""
     # mapInArrow streams its output in BATCH_ROWS batches. A plain Python UDTF doesn't:
     # in a lateral join it copies the input row (the whole 2 MB file) onto every output
@@ -158,8 +179,12 @@ def month_frame(spark: SparkSession, raw_dir: Path, row: manifest.ManifestRow) -
     parsed = (
         spark.read.format("binaryFile")
         .load(str(raw_dir / row.path))
-        .select("content", F.lit(row.sha256).alias("sha256"))
-        .mapInArrow(parse_batches, PARSED_SCHEMA)
+        .select(
+            "content",
+            F.lit(row.sha256).alias("sha256"),
+            F.lit(row.rows * len(observations.PARAMETERS)).alias("expected"),
+        )
+        .mapInArrow(functools.partial(parse_batches, batch_rows=batch_rows), PARSED_SCHEMA)
     )
     return parsed.select(
         F.col("fmisid"),
@@ -183,6 +208,7 @@ def load_month(
     target: str,
     *,
     force: bool = False,
+    batch_rows: int = BATCH_ROWS,
 ) -> int | None:
     """Replace one month in bronze. Returns its row count, or None if already loaded."""
     ensure_table(spark, target)
@@ -190,7 +216,7 @@ def load_month(
     if not force and loaded_checksum(spark, target, month) == row.sha256:
         return None
     writer = (
-        month_frame(spark, raw_dir, row)
+        month_frame(spark, raw_dir, row, batch_rows=batch_rows)
         .write.format("delta")
         .mode("overwrite")
         # Only this month's partition is replaced. year/month come from each row's
@@ -210,11 +236,12 @@ def load_month(
 
 def manifest_months(raw_dir: Path, months: str | None = None) -> list[manifest.ManifestRow]:
     """The observation rows in the manifest, optionally limited to a YYYY-MM[:YYYY-MM] spec."""
-    rows = [
-        r
-        for r in manifest.read(raw_dir / manifest.MANIFEST_NAME)
-        if r.dataset == observations.DATASET
-    ]
+    path = raw_dir / manifest.MANIFEST_NAME
+    # manifest.read treats a missing manifest as empty, which would make a mistyped --raw
+    # load nothing and succeed.
+    if not path.exists():
+        raise FileNotFoundError(f"no manifest at {path}")
+    rows = [r for r in manifest.read(path) if r.dataset == observations.DATASET]
     if months is not None:
         wanted = {str(m) for m in observations.month_range(months)}
         missing = wanted - {r.partition for r in rows}
