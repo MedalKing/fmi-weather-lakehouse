@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
@@ -43,31 +44,43 @@ class Station:
 STATION_FIELDS = [f.name for f in fields(Station)]
 
 
+def _text(el: ET.Element | None) -> str | None:
+    return ((el.text or "").strip() or None) if el is not None else None
+
+
 def _name(facility: ET.Element, codespace: str) -> str | None:
     for el in facility.findall("gml:name", NS):
         if el.get("codeSpace") == CODESPACE + codespace:
-            return (el.text or "").strip() or None
+            return _text(el)
     return None
+
+
+def _active_period(facility: ET.Element) -> tuple[str | None, str | None]:
+    """Earliest begin and latest end over all operational periods; end is None if open."""
+    begins, ends = [], []
+    for period in facility.iterfind(
+        "ef:operationalActivityPeriod/ef:OperationalActivityPeriod/ef:activityTime/gml:TimePeriod",
+        NS,
+    ):
+        begins.append(_text(period.find("gml:beginPosition", NS)))
+        ends.append(_text(period.find("gml:endPosition", NS)))
+    known_begins = [b for b in begins if b]
+    begin = min(known_begins) if known_begins else None  # ISO 8601 UTC sorts as text
+    end = None if not ends or None in ends else max(ends)
+    return begin, end
 
 
 def parse_stations(xml: bytes) -> list[Station]:
     """Parse a fmi::ef::stations response into one Station per facility, sorted by fmisid.
 
     The response has no elevation; the coordinates are ETRS89 (EPSG:4258) lat/lon.
+    Raises wfs.WfsResponseError for an error or truncated response.
     """
-    root = ET.fromstring(xml)
+    root = wfs.parse_feature_collection(xml)
     stations = []
     for facility in root.iterfind("wfs:member/ef:EnvironmentalMonitoringFacility", NS):
         lat, lon = facility.findtext("ef:representativePoint/gml:Point/gml:pos", "", NS).split()
-        period = facility.find(
-            "ef:operationalActivityPeriod/ef:OperationalActivityPeriod/ef:activityTime/"
-            "gml:TimePeriod",
-            NS,
-        )
-        begin = end = None
-        if period is not None:
-            begin = period.findtext("gml:beginPosition", None, NS)
-            end = period.findtext("gml:endPosition", None, NS) or None
+        begin, end = _active_period(facility)
         stations.append(
             Station(
                 fmisid=int(facility.findtext("gml:identifier", "", NS)),
@@ -80,14 +93,18 @@ def parse_stations(xml: bytes) -> list[Station]:
                 active_to=end,
             )
         )
+    members = len(root.findall("wfs:member", NS))
+    if len(stations) != members:
+        raise wfs.WfsResponseError(f"parsed {len(stations)} stations from {members} members")
     return sorted(stations, key=lambda s: s.fmisid)
 
 
-def write_csv(stations: list[Station], path: Path) -> None:
-    with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=STATION_FIELDS, lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(asdict(s) for s in stations)
+def to_csv(stations: list[Station]) -> bytes:
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=STATION_FIELDS, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(asdict(s) for s in stations)
+    return buf.getvalue().encode("utf-8")
 
 
 def download(out_dir: Path) -> list[Station]:
@@ -95,15 +112,17 @@ def download(out_dir: Path) -> list[Station]:
     url = wfs.build_url(STORED_QUERY, networkid=NETWORK_ID)
     xml = wfs.fetch(url)
     stations = parse_stations(xml)
+    if not stations:
+        # Never replace a good station list with an empty one.
+        raise wfs.WfsResponseError("the station list is empty")
     fetched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     target = out_dir / DATASET
-    target.mkdir(parents=True, exist_ok=True)
     partition = f"network-{NETWORK_ID}"
     xml_path = target / f"{partition}.xml"
     csv_path = target / f"{partition}.csv"
-    xml_path.write_bytes(xml)
-    write_csv(stations, csv_path)
+    manifest.write_atomic(xml_path, xml)
+    manifest.write_atomic(csv_path, to_csv(stations))
 
     manifest_path = out_dir / manifest.MANIFEST_NAME
     for path, kind in ((xml_path, "raw"), (csv_path, "flat")):

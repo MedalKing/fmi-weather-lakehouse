@@ -69,3 +69,62 @@ def test_download_writes_files_and_manifest(xml, tmp_path, monkeypatch):
     raw = manifest.find(tmp_path / "manifest.csv", "stations_raw", "network-121")
     assert raw.path == "stations/network-121.xml"
     assert raw.sha256 == manifest.sha256_of(tmp_path / raw.path)
+
+
+def test_parse_multiple_periods_and_blank_dates(xml):
+    two_periods = xml.replace(
+        b"</ef:operationalActivityPeriod>",
+        b"</ef:operationalActivityPeriod><ef:operationalActivityPeriod>"
+        b"<ef:OperationalActivityPeriod><ef:activityTime><gml:TimePeriod>"
+        b'<gml:beginPosition indeterminatePosition="unknown"/>'
+        b"<gml:endPosition>  1990-01-01T00:00:00Z  </gml:endPosition>"
+        b"</gml:TimePeriod></ef:activityTime></ef:OperationalActivityPeriod>"
+        b"</ef:operationalActivityPeriod>",
+        1,
+    )
+    # An old closed period plus the current open one: still active, earliest known begin.
+    first = stations.parse_stations(two_periods)[0]
+    assert (first.active_from, first.active_to) == ("1881-02-01T00:00:00Z", None)
+
+    closed = xml.replace(
+        b'<gml:endPosition indeterminatePosition="now"/>',
+        b"<gml:endPosition> 2020-12-31T00:00:00Z </gml:endPosition>",
+        1,
+    )
+    assert stations.parse_stations(closed)[0].active_to == "2020-12-31T00:00:00Z"
+
+
+EXCEPTION_REPORT = b"""<?xml version="1.0" encoding="UTF-8"?>
+<ExceptionReport xmlns="http://www.opengis.net/ows/1.1" version="2.0.0">
+  <Exception exceptionCode="OperationProcessingFailed">
+    <ExceptionText>Too many requests</ExceptionText>
+  </Exception>
+</ExceptionReport>"""
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda x: EXCEPTION_REPORT, "Too many requests"),
+        (lambda x: b"<html>Bad gateway</html>", "expected wfs:FeatureCollection"),
+        (lambda x: x.replace(b'numberMatched="3"', b'numberMatched="182"'), "3 of 182"),
+        (lambda x: x[: len(x) // 2], "not XML"),
+    ],
+)
+def test_parse_rejects_bad_responses(xml, mutate, message):
+    with pytest.raises(wfs.WfsResponseError, match=message):
+        stations.parse_stations(mutate(xml))
+
+
+def test_failed_download_keeps_existing_files(xml, tmp_path, monkeypatch):
+    monkeypatch.setattr(wfs, "fetch", lambda url: xml)
+    stations.download(tmp_path)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    empty = xml.split(b"<wfs:member>")[0].replace(b'"3"', b'"0"') + b"</wfs:FeatureCollection>"
+    for bad in (EXCEPTION_REPORT, empty):
+        monkeypatch.setattr(wfs, "fetch", lambda url, bad=bad: bad)
+        with pytest.raises(wfs.WfsResponseError):
+            stations.download(tmp_path)
+
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
