@@ -92,6 +92,7 @@ def test_missing_hour_breaks_a_stuck_run(spark: SparkSession) -> None:
 
 def test_exempt_values_are_not_stuck(spark: SparkSession) -> None:
     calm_fog = [{"wind_speed_avg_ms": 0.0, "rel_humidity_avg_pct": 100.0}] * 24
+    calm_fog += [{"wind_speed_avg_ms": 0.0, "rel_humidity_avg_pct": 96.0}] * 24
     assert all(f == [] for f in flags_by_hour(quality.add_flags(hours(spark, calm_fog))).values())
 
     humid = [{"rel_humidity_avg_pct": 80.0}] * 12

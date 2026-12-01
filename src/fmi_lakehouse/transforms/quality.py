@@ -18,6 +18,8 @@ flagged: pass them as ``context`` (silver uses the previous month).
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 
@@ -61,14 +63,15 @@ STUCK_HOURS = {
     "wind_dir_avg_deg": 6,
     "rel_humidity_avg_pct": 12,
 }
-# Values that can last for hours without a fault: calm wind, saturated air (fog).
-STUCK_EXEMPT = {
-    "wind_speed_avg_ms": 0.0,
-    "wind_dir_avg_deg": 0.0,
-    "rel_humidity_avg_pct": 100.0,
+# Values that can last for hours without a fault: calm wind, and near-saturated air. On
+# 44 months of data, humidity stuck at 92-99 % made up most stuck-humidity flags (3-4 %
+# of rows in Nov-Jan, mostly fell-top stations in cloud), so humidity from 95 % up is
+# exempt, not only 100 %.
+STUCK_EXEMPT: dict[str, Callable[[Column], Column]] = {
+    "wind_speed_avg_ms": lambda v: v == 0.0,
+    "wind_dir_avg_deg": lambda v: v == 0.0,
+    "rel_humidity_avg_pct": lambda v: v >= 95.0,
 }
-
-KEYS = ["fmisid", "ts_utc"]
 
 
 def _flag(condition: Column, name: str) -> Column:
@@ -109,7 +112,7 @@ def _with_stuck_run(df: DataFrame, column: str) -> tuple[DataFrame, Column]:
     df = df.withColumn(run_len, F.count("*").over(Window.partitionBy("fmisid", run_id)))
     stuck = value.isNotNull() & (F.col(run_len) >= STUCK_HOURS[column])
     if exempt is not None:
-        stuck = stuck & (value != exempt)
+        stuck = stuck & ~exempt(value)
     return df, _flag(stuck, f"stuck:{column}")
 
 

@@ -67,6 +67,19 @@ The result is compared with what silver already holds for that month. Only new r
 
 The station list has no elevation, because `fmi::ef::stations` doesn't provide it.
 
+### Data-quality flags
+
+Silver flags suspect values and keeps them: no row is removed. `hours_since_previous` gives the time since the station's previous row. `qc_flags` lists every check the row fails, for example `["range:air_temp_avg_c", "gap"]`; an empty list means the row passed every check.
+
+| Flag | Rule |
+|---|---|
+| `range:<column>` | Outside physical limits, or outside Finland's records plus a margin (FMI weather records; the sources are cited in `quality.py`) |
+| `consistency:air_temp`, `consistency:wind_speed` | The hour's minimum is above its mean, or its mean is above its maximum |
+| `gap` | More than one hour since the station's previous row |
+| `stuck:<column>` | The same value for 6 or more consecutive hours (12 for humidity). Calm wind and humidity of 95 % or more are exempt |
+
+The gap and stuck checks look back into the previous month, so load months in order. Across 44 months (5.8 M station-hours), 0.9 % of rows have at least one flag.
+
 ## Licence
 
 Code: [MIT](LICENSE).
