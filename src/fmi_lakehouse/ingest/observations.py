@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import os
 import re
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -47,11 +45,12 @@ PARAMETERS = (
 MAX_SPAN = timedelta(hours=744)
 
 NS = {
+    "wfs": "http://www.opengis.net/wfs/2.0",
     "gml": "http://www.opengis.net/gml/3.2",
     "gmlcov": "http://www.opengis.net/gmlcov/1.0",
     "swe": "http://www.opengis.net/swe/2.0",
 }
-MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
+MONTH_RE = re.compile(r"\A(\d{4})-(\d{2})\Z", re.ASCII)
 
 
 @dataclass(frozen=True, order=True)
@@ -82,9 +81,9 @@ class Month:
 
 def month_range(spec: str) -> list[Month]:
     """'2025-06' -> [2025-06]; '2025-11:2026-02' -> four months, both ends inclusive."""
-    first, _, last = spec.partition(":")
+    first, sep, last = spec.partition(":")
     start = Month.parse(first)
-    end = Month.parse(last) if last else start
+    end = Month.parse(last) if sep else start
     if end < start:
         raise ValueError(f"empty month range: {spec!r}")
     months = [start]
@@ -116,11 +115,17 @@ class CoverageSummary:
 
 
 def summarize(xml: bytes) -> CoverageSummary:
-    """Count station-hour rows in a multipointcoverage response and check its shape."""
-    root = ET.fromstring(xml)
+    """Count station-hour rows in a multipointcoverage response and check its shape.
+
+    Raises wfs.WfsResponseError for an error, non-coverage or truncated response.
+    """
+    root = wfs.parse_feature_collection(xml)
     rows = 0
     fields: tuple[str, ...] = ()
-    for coverage in root.iterfind(".//gmlcov:MultiPointCoverage", NS):
+    for member in root.iterfind("wfs:member", NS):
+        coverage = member.find(".//gmlcov:MultiPointCoverage", NS)
+        if coverage is None:
+            raise wfs.WfsResponseError("a wfs:member has no gmlcov:MultiPointCoverage")
         positions = coverage.findtext(".//gmlcov:positions", "", NS).split()
         values = coverage.findtext(".//gml:doubleOrNilReasonTupleList", "", NS).split()
         names = tuple(f.get("name", "") for f in coverage.iterfind(".//swe:field", NS))
@@ -149,21 +154,24 @@ def ingest_month(
     out_dir: Path, month: Month, *, force: bool = False
 ) -> manifest.ManifestRow | None:
     """Download one month. Returns its manifest row, or None if skipped as complete."""
+    if month.window()[1] >= datetime.now(UTC):
+        raise ValueError(f"{month} has not finished yet; only complete months are ingested")
     if not force and is_complete(out_dir, month):
         return None
     url = build_url(month)
     xml = wfs.fetch(url)
     summary = summarize(xml)
-    if summary.rows and summary.fields != PARAMETERS:
-        raise ValueError(f"unexpected fields {summary.fields}")
+    # Every month since 2016 has data across Finland, so an empty one means a bad response;
+    # failing here keeps it out of the manifest, where it would be skipped as complete.
+    if summary.rows == 0:
+        raise wfs.WfsResponseError(f"{month}: the response has no observations")
+    if summary.fields != PARAMETERS:
+        raise wfs.WfsResponseError(f"{month}: unexpected fields {summary.fields}")
 
     path = month_path(out_dir, month)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    # mtime=0 keeps the gzip bytes, and so the checksum, a function of the content only.
-    with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
-        gz.write(xml)
-    os.replace(tmp, path)
+    # gzip.compress writes no file name, and mtime=0 fixes the timestamp, so the bytes,
+    # and the checksum, depend on the content only.
+    manifest.write_atomic(path, gzip.compress(xml, mtime=0))
 
     row = manifest.ManifestRow(
         dataset=DATASET,

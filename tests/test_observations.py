@@ -54,7 +54,9 @@ def test_month_range():
     assert len(observations.month_range("2016-01:2025-12")) == 120
 
 
-@pytest.mark.parametrize("bad", ["2025-13", "2025-6", "2025", "2025-02:2025-01"])
+@pytest.mark.parametrize(
+    "bad", ["2025-13", "2025-6", "2025", "2025-02:2025-01", "2025-06:", ":2025-06", "2025-06\n"]
+)
 def test_month_range_rejects(bad):
     with pytest.raises(ValueError):
         observations.month_range(bad)
@@ -118,3 +120,59 @@ def test_ingest_months_keep_separate_rows(tmp_path, fake_fetch):
 
     rows = manifest.read(tmp_path / "manifest.csv")
     assert [r.partition for r in rows] == ["2025-05", "2025-06"]
+
+
+STATIONS_FIXTURE = Path(__file__).parent / "fixtures" / "stations_network121_sample.xml"
+EXCEPTION_REPORT = b"""<?xml version="1.0" encoding="UTF-8"?>
+<ExceptionReport xmlns="http://www.opengis.net/ows/1.1" version="2.0.0">
+  <Exception exceptionCode="InvalidParameterValue">
+    <ExceptionText>Too long time interval</ExceptionText>
+  </Exception>
+</ExceptionReport>"""
+
+
+def _empty(xml: bytes) -> bytes:
+    head = xml.split(b"<wfs:member>")[0]
+    return head.replace(b'"1"', b'"0"') + b"</wfs:FeatureCollection>"
+
+
+@pytest.mark.parametrize(
+    ("make", "message"),
+    [
+        (lambda xml: EXCEPTION_REPORT, "Too long time interval"),
+        (lambda xml: STATIONS_FIXTURE.read_bytes(), "no gmlcov:MultiPointCoverage"),
+        (lambda xml: xml.replace(b'numberMatched="1"', b'numberMatched="2"'), "1 of 2"),
+        (lambda xml: xml.replace(b'name="WAWA_PT1H_RANK"', b'name="OTHER"'), "unexpected"),
+        (_empty, "no observations"),
+    ],
+)
+def test_bad_responses_leave_nothing_behind(tmp_path, xml, monkeypatch, make, message):
+    monkeypatch.setattr(wfs, "fetch", lambda url: make(xml))
+    with pytest.raises(wfs.WfsResponseError, match=message):
+        observations.ingest_month(tmp_path, Month(2025, 6))
+    assert list(tmp_path.rglob("*.gz*")) == []
+    assert manifest.read(tmp_path / "manifest.csv") == []
+
+
+def test_gzip_has_no_file_name(tmp_path, fake_fetch):
+    observations.ingest_month(tmp_path, Month(2025, 6))
+    header = (tmp_path / "observations_hourly" / "2025-06.xml.gz").read_bytes()[:10]
+    assert header[3] & 0x08 == 0  # FNAME flag unset
+    assert sorted(p.name for p in (tmp_path / "observations_hourly").iterdir()) == [
+        "2025-06.xml.gz"
+    ]
+
+
+def test_ingest_month_redownloads_a_missing_file(tmp_path, fake_fetch):
+    observations.ingest_month(tmp_path, Month(2025, 6))
+    (tmp_path / "observations_hourly" / "2025-06.xml.gz").unlink()
+
+    assert observations.ingest_month(tmp_path, Month(2025, 6)) is not None
+    assert len(fake_fetch) == 2
+
+
+def test_unfinished_months_are_refused(tmp_path, fake_fetch):
+    now = datetime.now(UTC)
+    with pytest.raises(ValueError, match="not finished"):
+        observations.ingest_month(tmp_path, Month(now.year, now.month))
+    assert fake_fetch == []
