@@ -17,8 +17,12 @@ dependencies = []
 [project.optional-dependencies]
 # Spark and Delta must match: delta-spark 4.4.x requires pyspark >=4.0.1,<=4.2.0.
 spark = [
-    "pyspark==4.2.0",
+    # [sql] adds pandas and pyarrow, which mapInArrow in bronze needs.
+    "pyspark[sql]==4.2.0",
     "delta-spark==4.4.1",
+    # pyspark.pandas 4.2 (imported by pyspark.testing when pandas is present) fails on
+    # pandas 3.
+    "pandas>=2.2,<3",
 ]
 dev = [
     "fmi-weather-lakehouse[spark]",
