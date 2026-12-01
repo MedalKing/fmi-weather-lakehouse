@@ -21,6 +21,14 @@ PySpark and delta-spark are in the `spark` extra, which `dev` includes. The base
 
 Pinned versions: PySpark 4.2.0 with delta-spark 4.4.1. PySpark 4.3 exists, but no delta-spark release supports it yet (4.4.x allows PySpark up to 4.2.0). Python 3.15 and Java 27 are not supported by Spark 4.2; a local test on Java 27 fails to start the JVM.
 
+## Ingest
+
+Ingest runs outside Spark and writes to `data/raw/` (git-ignored), recording each file in `data/raw/manifest.csv` with its source URL, row count and SHA-256.
+
+```bash
+python -m fmi_lakehouse.ingest.stations   # automatic weather stations (network 121)
+```
+
 ## Licence
 
 Code: [MIT](LICENSE).
