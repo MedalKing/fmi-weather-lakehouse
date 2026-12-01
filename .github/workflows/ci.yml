@@ -9,19 +9,32 @@ permissions:
 
 jobs:
   test:
+    name: test (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Newest versions Spark 4.2 supports.
+          - name: latest
+            python: "3.14"
+            java: "25"
+          # What Databricks serverless environment v6 runs (Python 3.12.3, JDK 17).
+          - name: databricks
+            python: "3.12"
+            java: "17"
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: ${{ matrix.java }}
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: pyproject.toml
 
@@ -35,6 +48,7 @@ jobs:
         run: pip install -e '.[dev]'
 
       - name: Lint
+        if: matrix.name == 'latest'
         run: |
           ruff check .
           ruff format --check .

@@ -6,7 +6,7 @@ Work in progress. The full README with an architecture diagram and the real numb
 
 ## Local development
 
-Requirements: Python 3.11–3.14 and Java 17, 21 or 25 (the dev container and CI use Python 3.14 and Java 25). Alternatively, open the repo in the dev container (`.devcontainer/`), which has both.
+Requirements: Python 3.12–3.14 and Java 17, 21 or 25. The dev container uses Python 3.14 and Java 25. CI runs twice: on Python 3.14 with Java 25, and on Python 3.12 with Java 17, which is what Databricks serverless (environment v6) runs. Alternatively, open the repo in the dev container (`.devcontainer/`), which has both.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
