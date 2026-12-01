@@ -1,6 +1,8 @@
 {
   "name": "fmi-weather-lakehouse",
   "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": true,
   "postCreateCommand": "pip install -e '.[dev]'",
   "customizations": {
     "vscode": {

@@ -1,11 +1,18 @@
 name: CI
 
+# Branch pushes are covered by their pull request; push builds run only on main.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   test:
@@ -38,11 +45,13 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      # Delta JARs are downloaded by Spark through Ivy on first start.
+      # Delta JARs are downloaded by Spark through Ivy on first start. One cache per
+      # matrix leg avoids both legs racing to save the same key.
       - uses: actions/cache@v6
         with:
           path: ~/.ivy2.5.2
-          key: ivy-${{ hashFiles('pyproject.toml') }}
+          key: ivy-${{ matrix.name }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: ivy-${{ matrix.name }}-
 
       - name: Install
         run: pip install -e '.[dev]'
