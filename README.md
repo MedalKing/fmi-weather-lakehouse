@@ -25,7 +25,11 @@ Ingest runs outside Spark and writes to `data/raw/` (git-ignored), recording eac
 
 ```bash
 python -m fmi_lakehouse.ingest.stations   # automatic weather stations (network 121)
+python -m fmi_lakehouse.ingest.observations 2025-06            # one month, hourly, all of Finland
+python -m fmi_lakehouse.ingest.observations 2016-01:2025-12    # a range; complete months are skipped
 ```
+
+Each month is one request (the hourly query allows at most 744 hours) and is stored as gzipped raw XML (`multipointcoverage`). A month takes about 3–4 minutes to download and is about 17 MB of XML, or 2.2 MB gzipped. Pass `--force` to download complete months again.
 
 ## Licence
 
