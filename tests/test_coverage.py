@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -45,4 +46,17 @@ def test_shared_coordinates_fail() -> None:
 def test_ragged_values_fail() -> None:
     xml = FIXTURE.read_bytes().replace(b"1011.9 0.0 \n", b"1011.9 \n", 1)
     with pytest.raises(ValueError, match="values for 6 rows x 12 fields"):
+        list(coverage.parse(xml))
+
+
+def test_missing_fields_fail() -> None:
+    xml = re.sub(rb"<swe:field [^>]*/>", b"", FIXTURE.read_bytes())
+    xml = re.sub(rb"(<gml:doubleOrNilReasonTupleList>).*?(</gml)", rb"\1\2", xml, flags=re.S)
+    with pytest.raises(ValueError, match="missing or unnamed swe:field"):
+        list(coverage.parse(xml))
+
+
+def test_bad_position_fails() -> None:
+    xml = FIXTURE.read_bytes().replace(b"<gml:pos>60.10512 24.97539 ", b"<gml:pos>60.10512 ")
+    with pytest.raises(ValueError, match="'point-100996' has position"):
         list(coverage.parse(xml))
