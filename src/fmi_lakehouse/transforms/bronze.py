@@ -132,10 +132,21 @@ def read_table(spark: SparkSession, target: str) -> DataFrame:
     return spark.table(target)
 
 
-def loaded_checksums(spark: SparkSession, target: str) -> dict[str, str]:
-    """source_month -> source_sha256 for every month in the table."""
-    rows = read_table(spark, target).groupBy("source_month").agg(F.max("source_sha256")).collect()
-    return {r[0]: r[1] for r in rows}
+def loaded_checksum(spark: SparkSession, target: str, month: observations.Month) -> str | None:
+    """The source_sha256 of the file a month was loaded from, or None if it isn't loaded.
+
+    Reads only that month's partition, so the check costs the same however many months
+    the table holds.
+    """
+    rows = (
+        read_table(spark, target)
+        .where((F.col("year") == month.year) & (F.col("month") == month.month))
+        .select("source_sha256")
+        .distinct()
+        .limit(2)
+        .collect()
+    )
+    return rows[0][0] if len(rows) == 1 else None
 
 
 def month_frame(spark: SparkSession, raw_dir: Path, row: manifest.ManifestRow) -> DataFrame:
@@ -175,9 +186,9 @@ def load_month(
 ) -> int | None:
     """Replace one month in bronze. Returns its row count, or None if already loaded."""
     ensure_table(spark, target)
-    if not force and loaded_checksums(spark, target).get(row.partition) == row.sha256:
-        return None
     month = observations.Month.parse(row.partition)
+    if not force and loaded_checksum(spark, target, month) == row.sha256:
+        return None
     writer = (
         month_frame(spark, raw_dir, row)
         .write.format("delta")
