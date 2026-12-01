@@ -1,0 +1,233 @@
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from delta.tables import DeltaTable
+from pyspark.sql import DataFrame, Row, SparkSession
+from pyspark.sql import functions as F
+from pyspark.testing import assertDataFrameEqual, assertSchemaEqual
+
+from fmi_lakehouse.ingest.observations import Month
+from fmi_lakehouse.transforms import bronze as bronze_mod
+from fmi_lakehouse.transforms import silver
+
+JUNE, JULY = Month(2025, 6), Month(2025, 7)
+LOADED = datetime(2026, 12, 1, 8)
+KAISANIEMI, HARMAJA, OTHER = 100971, 100996, 101003  # OTHER is not in the station list
+
+
+def bronze_rows(
+    spark: SparkSession,
+    rows: list[tuple[int, datetime, str, float | None]],
+    *,
+    loaded_at: datetime = LOADED,
+    sha: str = "a" * 64,
+) -> DataFrame:
+    """Bronze rows (fmisid, ts_utc, parameter, value) with the metadata filled in."""
+    full = [
+        (
+            fmisid,
+            ts,
+            parameter,
+            value,
+            f"{ts:%Y-%m}",
+            f"observations_hourly/{ts:%Y-%m}.xml.gz",
+            "https://example.invalid/",
+            sha,
+            loaded_at,
+            ts.year,
+            ts.month,
+        )
+        for fmisid, ts, parameter, value in rows
+    ]
+    return spark.createDataFrame(full, bronze_mod.BRONZE_SCHEMA)
+
+
+def stations(spark: SparkSession) -> DataFrame:
+    return spark.createDataFrame(
+        [
+            (
+                KAISANIEMI,
+                "Helsinki Kaisaniemi",
+                60.17523,
+                24.94459,
+                "Helsinki",
+                "02978",
+                None,
+                None,
+            ),
+            (HARMAJA, "Helsinki Harmaja", 60.10512, 24.97539, "Helsinki", "02795", None, None),
+        ],
+        silver.STATIONS_SCHEMA,
+    )
+
+
+def hour(month: Month, h: int, minute: int = 0) -> datetime:
+    return datetime(month.year, month.month, 1, h, minute)
+
+
+def month_of_data(spark: SparkSession, month: Month, temp: float = 9.7) -> DataFrame:
+    return bronze_rows(
+        spark,
+        [
+            (KAISANIEMI, hour(month, 0), "TA_PT1H_AVG", temp),
+            (KAISANIEMI, hour(month, 0), "PRA_PT1H_ACC", 0.0),
+            (KAISANIEMI, hour(month, 1), "TA_PT1H_AVG", 9.2),
+            (HARMAJA, hour(month, 0), "TA_PT1H_AVG", 10.1),
+            (HARMAJA, hour(month, 0), "PRA_PT1H_ACC", None),
+        ],
+    )
+
+
+def test_pivot_dedupe_and_hour_filter(spark: SparkSession) -> None:
+    older = bronze_rows(
+        spark,
+        [(KAISANIEMI, hour(JUNE, 0), "TA_PT1H_AVG", 1.0)],
+        loaded_at=datetime(2026, 1, 1),
+    )
+    bronze = (
+        month_of_data(spark, JUNE)
+        .unionByName(older)
+        .unionByName(
+            bronze_rows(
+                spark,
+                [
+                    (KAISANIEMI, hour(JUNE, 0), "WAWA_PT1H_RANK", 61.0),
+                    (OTHER, hour(JUNE, 0, minute=10), "TA_PT1H_AVG", 5.0),  # off the hour: dropped
+                ],
+            )
+        )
+    )
+    out = silver.silver_frame(bronze, stations(spark))
+    assertSchemaEqual(out.schema, silver.SILVER_SCHEMA, ignoreNullable=True)
+    assertDataFrameEqual(
+        out.select(
+            "fmisid",
+            "ts_utc",
+            "air_temp_avg_c",
+            "precip_mm",
+            "present_weather_code",
+            "air_temp_max_c",
+        ),
+        [
+            Row(
+                fmisid=KAISANIEMI,
+                ts_utc=hour(JUNE, 0),
+                air_temp_avg_c=9.7,
+                precip_mm=0.0,
+                present_weather_code=61,
+                air_temp_max_c=None,
+            ),
+            Row(
+                fmisid=KAISANIEMI,
+                ts_utc=hour(JUNE, 1),
+                air_temp_avg_c=9.2,
+                precip_mm=None,
+                present_weather_code=None,
+                air_temp_max_c=None,
+            ),
+            Row(
+                fmisid=HARMAJA,
+                ts_utc=hour(JUNE, 0),
+                air_temp_avg_c=10.1,
+                precip_mm=None,
+                present_weather_code=None,
+                air_temp_max_c=None,
+            ),
+        ],
+    )
+
+
+def test_station_attributes_via_broadcast_join(spark: SparkSession) -> None:
+    bronze = month_of_data(spark, JUNE).unionByName(
+        bronze_rows(spark, [(OTHER, hour(JUNE, 0), "TA_PT1H_AVG", 5.0)])
+    )
+    out = silver.silver_frame(bronze, stations(spark))
+    assert "BroadcastHashJoin" in out._jdf.queryExecution().executedPlan().toString()
+    assertDataFrameEqual(
+        out.select("fmisid", "station_name", "region", "in_station_list").distinct(),
+        [
+            Row(
+                fmisid=KAISANIEMI,
+                station_name="Helsinki Kaisaniemi",
+                region="Helsinki",
+                in_station_list=True,
+            ),
+            Row(
+                fmisid=HARMAJA,
+                station_name="Helsinki Harmaja",
+                region="Helsinki",
+                in_station_list=True,
+            ),
+            Row(fmisid=OTHER, station_name=None, region=None, in_station_list=False),
+        ],
+    )
+
+
+def test_read_stations(spark: SparkSession, tmp_path: Path) -> None:
+    path = tmp_path / "network-121.csv"
+    path.write_text(
+        "fmisid,name,latitude,longitude,region,wmo,active_from,active_to\n"
+        "100971,Helsinki Kaisaniemi,60.17523,24.94459,Helsinki,02978,1844-01-01T00:00:00Z,\n",
+        encoding="utf-8",
+    )
+    df = silver.read_stations(spark, str(path))
+    assertSchemaEqual(df.schema, silver.STATIONS_SCHEMA, ignoreNullable=True)
+    row = df.first()
+    assert (row.fmisid, row.wmo, row.active_to) == (KAISANIEMI, "02978", None)
+
+
+@pytest.fixture
+def target(tmp_path: Path) -> str:
+    return str(tmp_path / "silver")
+
+
+def test_merge_rerun_changes_nothing(spark: SparkSession, target: str) -> None:
+    bronze = month_of_data(spark, JUNE)
+    assert silver.merge_month(spark, bronze, stations(spark), target, JUNE) == (3, 0, 0)
+    first = silver.read_table(spark, target).collect()
+    versions = DeltaTable.forPath(spark, target).history().count()
+    assert silver.merge_month(spark, bronze, stations(spark), target, JUNE) == (0, 0, 0)
+    assertDataFrameEqual(silver.read_table(spark, target), first)  # updated_at unchanged too
+    # No MERGE ran, so no files were rewritten and the table has no new version.
+    assert DeltaTable.forPath(spark, target).history().count() == versions
+    assertSchemaEqual(silver.read_table(spark, target).schema, silver.SILVER_SCHEMA)
+
+
+def test_merge_updates_changed_and_deletes_removed_hours(spark: SparkSession, target: str) -> None:
+    silver.merge_month(spark, month_of_data(spark, JUNE), stations(spark), target, JUNE)
+    changed = month_of_data(spark, JUNE, temp=9.8).where(
+        ~(F.col("fmisid") == HARMAJA)  # Harmaja's hour is gone from the new download
+    )
+    assert silver.merge_month(spark, changed, stations(spark), target, JUNE) == (0, 1, 1)
+    rows = silver.read_table(spark, target).orderBy("ts_utc").collect()
+    assert [(r.fmisid, r.ts_utc.hour, r.air_temp_avg_c) for r in rows] == [
+        (KAISANIEMI, 0, 9.8),
+        (KAISANIEMI, 1, 9.2),
+    ]
+
+
+def test_late_month_leaves_other_months_alone(spark: SparkSession, target: str) -> None:
+    bronze = month_of_data(spark, JULY)
+    silver.merge_month(spark, bronze, stations(spark), target, JULY)
+    july = silver.read_table(spark, target).collect()
+
+    # June arrives later, and bronze now holds both months.
+    bronze = bronze.unionByName(month_of_data(spark, JUNE))
+    assert silver.merge_month(spark, bronze, stations(spark), target, JUNE) == (3, 0, 0)
+    table = silver.read_table(spark, target)
+    assert table.count() == 6
+    assertDataFrameEqual(table.where("month = 7"), july)
+
+
+def test_merging_a_month_missing_from_bronze_fails(spark: SparkSession, target: str) -> None:
+    bronze = month_of_data(spark, JUNE)
+    silver.merge_month(spark, bronze, stations(spark), target, JUNE)
+    with pytest.raises(ValueError, match="2025-07 is not in bronze"):
+        silver.merge_month(spark, bronze, stations(spark), target, JULY)
+    assert silver.read_table(spark, target).count() == 3
+
+
+def test_bronze_months(spark: SparkSession) -> None:
+    bronze = month_of_data(spark, JULY).unionByName(month_of_data(spark, JUNE))
+    assert silver.bronze_months(bronze) == [JUNE, JULY]

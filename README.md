@@ -46,6 +46,27 @@ Each month is written with `replaceWhere` on its own partition rather than appen
 
 The XML is parsed in Python (`fmi_lakehouse.coverage`) inside `mapInArrow`. One month is about 1.7 M rows: it loads in about 30 s locally and takes about 3 MB as Delta.
 
+## Silver
+
+Silver has one row per station and hour. Each of the 12 parameters gets its own typed column, named with its unit (for example `air_temp_avg_c`, `precip_mm` and `present_weather_code`), and the station's name, coordinates, region and WMO code are added.
+
+```bash
+python -m fmi_lakehouse.transforms.silver --bronze data/delta/bronze \
+    --stations data/raw/stations/network-121.csv --target data/delta/silver   # all months in bronze
+```
+
+For each month, silver:
+- keeps only on-the-hour rows;
+- deduplicates on `(fmisid, ts_utc, parameter)` with a window function;
+- pivots to wide with an explicit parameter list;
+- joins the station list with a broadcast join.
+
+Stations that report data but aren't in network 121 are kept, with `in_station_list = false`.
+
+The result is compared with what silver already holds for that month. Only new rows, changed rows (detected by `row_hash`) and removed station-hours go into a `MERGE` on `(fmisid, ts_utc)`. If nothing changed, no `MERGE` runs, so re-running a month leaves the table, its files and its version history unchanged. June 2025 has 141,796 station-hours and takes about 3 MB as Delta.
+
+The station list has no elevation, because `fmi::ef::stations` doesn't provide it.
+
 ## Licence
 
 Code: [MIT](LICENSE).
