@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -231,3 +231,21 @@ def test_merging_a_month_missing_from_bronze_fails(spark: SparkSession, target: 
 def test_bronze_months(spark: SparkSession) -> None:
     bronze = month_of_data(spark, JULY).unionByName(month_of_data(spark, JUNE))
     assert silver.bronze_months(bronze) == [JUNE, JULY]
+
+
+def test_flags_look_back_into_the_previous_month(spark: SparkSession, target: str) -> None:
+    def temps(start: datetime) -> DataFrame:
+        return bronze_rows(
+            spark,
+            [(KAISANIEMI, start + timedelta(hours=h), "TA_PT1H_AVG", 5.0) for h in range(3)],
+        )
+
+    june_end, july_start = datetime(2025, 6, 30, 21), datetime(2025, 7, 1, 0)
+    bronze = temps(june_end).unionByName(temps(july_start))
+    silver.merge_month(spark, bronze, stations(spark), target, JUNE)
+    silver.merge_month(spark, bronze, stations(spark), target, JULY)
+
+    july = silver.read_table(spark, target).where("month = 7").collect()
+    # Three hours in July alone are not stuck; with June's last three hours they are six.
+    assert [r.qc_flags for r in july] == [["stuck:air_temp_avg_c"]] * 3
+    assert {r.hours_since_previous for r in july} == {1}

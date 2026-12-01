@@ -8,9 +8,12 @@ Steps, per month:
 4. Join the station list (a few hundred rows) with a broadcast join. Stations that
    report data but are not in network 121 are kept, with null station attributes and
    ``in_station_list = false``.
-5. Compare with the month already in silver: new station-hours, rows whose values
+5. Add data-quality flags (``fmi_lakehouse.transforms.quality``). The gap and stuck
+   checks look back into the previous month, read from silver; load months in order, or
+   re-run the month after one that arrived late.
+6. Compare with the month already in silver: new station-hours, rows whose values
    changed (``row_hash``) and station-hours no longer in bronze.
-6. MERGE only those changes on (fmisid, ts_utc), restricted to the month's partition.
+7. MERGE only those changes on (fmisid, ts_utc), restricted to the month's partition.
    Without changes there is no MERGE and no new table version, so re-running a month
    changes nothing, not even files. (A MERGE of the whole month with
    ``whenNotMatchedBySourceDelete`` would rewrite all of the month's files every time.)
@@ -29,6 +32,7 @@ from typing import NamedTuple
 from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
+    ArrayType,
     BooleanType,
     DataType,
     DoubleType,
@@ -41,6 +45,7 @@ from pyspark.sql.types import (
 )
 
 from fmi_lakehouse.ingest import observations
+from fmi_lakehouse.transforms import quality
 
 
 class Measure(NamedTuple):
@@ -91,6 +96,8 @@ SILVER_SCHEMA = StructType(
         StructField("region", StringType()),
         StructField("wmo", StringType()),
         StructField("in_station_list", BooleanType(), nullable=False),
+        StructField("hours_since_previous", IntegerType()),
+        StructField("qc_flags", ArrayType(StringType(), containsNull=False), nullable=False),
         # xxhash64 of all columns above: 8 bytes, against 64 characters for SHA-256. It
         # only compares a key's old and new values, so collisions are not a concern.
         StructField("row_hash", LongType(), nullable=False),
@@ -100,7 +107,8 @@ SILVER_SCHEMA = StructType(
     ]
 )
 PARTITION_COLUMNS = ["year", "month"]
-HASHED_COLUMNS = [f.name for f in SILVER_SCHEMA.fields][:-4]  # up to in_station_list
+HASHED_COLUMNS = [f.name for f in SILVER_SCHEMA.fields][:-4]  # up to qc_flags
+BASE_COLUMNS = HASHED_COLUMNS[: HASHED_COLUMNS.index("in_station_list") + 1]  # before QC
 
 
 def _is_path(target: str) -> bool:
@@ -174,9 +182,18 @@ def _row_hash() -> Column:
     return F.xxhash64(F.to_json(F.struct(*HASHED_COLUMNS)))
 
 
-def silver_frame(bronze: DataFrame, stations: DataFrame) -> DataFrame:
-    """Silver rows, in SILVER_SCHEMA order, from bronze rows and the station list."""
+def silver_frame(
+    bronze: DataFrame, stations: DataFrame, context: DataFrame | None = None
+) -> DataFrame:
+    """Silver rows, in SILVER_SCHEMA order, from bronze rows and the station list.
+
+    context: earlier silver rows for the gap and stuck checks (not returned).
+    """
     rows = with_stations(pivot_wide(deduplicate(on_the_hour(bronze))), stations)
+    rows = rows.select(*BASE_COLUMNS, "year", "month")
+    if context is not None:
+        context = context.select(*BASE_COLUMNS, "year", "month")
+    rows = quality.add_flags(rows, context)
     return rows.withColumn("row_hash", _row_hash()).select(
         *HASHED_COLUMNS,
         "row_hash",
@@ -237,8 +254,12 @@ def merge_month(
     # Without this, merging a month that isn't in bronze would delete it from silver.
     if bronze_month.isEmpty():
         raise ValueError(f"{month} is not in bronze")
+    previous = _previous(month)
+    context = read_table(spark, target).where(
+        f"year = {previous.year} AND month = {previous.month}"
+    )
     changes = month_changes(
-        silver_frame(bronze_month, stations), read_table(spark, target).where(in_month)
+        silver_frame(bronze_month, stations, context), read_table(spark, target).where(in_month)
     )
     if changes.isEmpty():
         return MergeResult(0, 0, 0)
@@ -263,6 +284,12 @@ def merge_month(
         updated=int(metrics.get("numTargetRowsUpdated", 0)),
         deleted=int(metrics.get("numTargetRowsDeleted", 0)),
     )
+
+
+def _previous(month: observations.Month) -> observations.Month:
+    if month.month == 1:
+        return observations.Month(month.year - 1, 12)
+    return observations.Month(month.year, month.month - 1)
 
 
 def bronze_months(bronze: DataFrame) -> list[observations.Month]:
