@@ -1,5 +1,5 @@
+import dataclasses
 import gzip
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -53,10 +53,52 @@ def target(tmp_path: Path) -> str:
 
 def test_schema_is_explicit(spark: SparkSession, raw: Path, target: str) -> None:
     bronze.ensure_table(spark, target)
-    assertSchemaEqual(bronze.read_table(spark, target).schema, bronze.BRONZE_SCHEMA)
+    schema = bronze.read_table(spark, target).schema
+    assertSchemaEqual(schema, bronze.BRONZE_SCHEMA, ignoreNullable=False)
     row = add_month(raw, "2025-06", FIXTURE.read_bytes())
     bronze.load_month(spark, raw, row, target)
-    assertSchemaEqual(bronze.read_table(spark, target).schema, bronze.BRONZE_SCHEMA)
+    schema = bronze.read_table(spark, target).schema
+    assertSchemaEqual(schema, bronze.BRONZE_SCHEMA, ignoreNullable=False)
+    detail = spark.sql(f"DESCRIBE DETAIL delta.`{target}`").first()
+    assert detail.partitionColumns == ["year", "month"]
+
+
+def test_table_name_target(spark: SparkSession, raw: Path) -> None:
+    """The Databricks path: a table name instead of a Delta path."""
+    table = "bronze_test"
+    spark.sql(f"DROP TABLE IF EXISTS {table}")
+    try:
+        row = add_month(raw, "2025-06", FIXTURE.read_bytes())
+        assert bronze.load_month(spark, raw, row, table) == ROWS_PER_MONTH
+        assert bronze.load_month(spark, raw, row, table) is None
+        assert bronze.load_month(spark, raw, row, table, force=True) == ROWS_PER_MONTH
+        assert spark.table(table).count() == ROWS_PER_MONTH
+    finally:
+        spark.sql(f"DROP TABLE IF EXISTS {table}")
+
+
+def test_output_in_several_batches(spark: SparkSession, raw: Path, target: str) -> None:
+    row = add_month(raw, "2025-06", FIXTURE.read_bytes())
+    assert bronze.load_month(spark, raw, row, target, batch_rows=10) == ROWS_PER_MONTH
+    assert bronze.read_table(spark, target).distinct().count() == ROWS_PER_MONTH
+
+
+def test_row_count_mismatch_keeps_the_loaded_month(
+    spark: SparkSession, raw: Path, target: str
+) -> None:
+    row = add_month(raw, "2025-06", FIXTURE.read_bytes())
+    bronze.load_month(spark, raw, row, target)
+    # The manifest promises 7 station-hours; the file has 6. Without the check, a file
+    # that parses into fewer (or no) rows would replace the loaded month.
+    wrong = dataclasses.replace(row, rows=7)
+    with pytest.raises(PySparkException, match="parsed 72 values, the manifest implies 84"):
+        bronze.load_month(spark, raw, wrong, target, force=True)
+    assert bronze.read_table(spark, target).count() == ROWS_PER_MONTH
+
+
+def test_missing_manifest_fails(raw: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="no manifest"):
+        bronze.manifest_months(raw)
 
 
 def test_load_month(spark: SparkSession, raw: Path, target: str) -> None:
@@ -64,15 +106,23 @@ def test_load_month(spark: SparkSession, raw: Path, target: str) -> None:
     assert bronze.load_month(spark, raw, row, target) == ROWS_PER_MONTH
 
     df = bronze.read_table(spark, target)
+    # Timestamps are compared as UTC strings formatted by Spark: collected naive datetimes
+    # would depend on the test machine's local time zone.
     kaisaniemi_ta = df.where("fmisid = 100971 AND parameter = 'TA_PT1H_AVG'").select(
-        "fmisid", "ts_utc", "parameter", "value", "source_month", "year", "month"
+        "fmisid",
+        F.date_format("ts_utc", "yyyy-MM-dd HH:mm").alias("ts"),
+        "parameter",
+        "value",
+        "source_month",
+        "year",
+        "month",
     )
     assertDataFrameEqual(
         kaisaniemi_ta,
         [
             Row(
                 fmisid=100971,
-                ts_utc=datetime(2025, 6, 1, h, tzinfo=UTC).replace(tzinfo=None),
+                ts=f"2025-06-01 0{h}:00",
                 parameter="TA_PT1H_AVG",
                 value=v,
                 source_month="2025-06",
