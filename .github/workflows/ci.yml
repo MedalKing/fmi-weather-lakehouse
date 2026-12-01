@@ -1,0 +1,66 @@
+name: CI
+
+# Branch pushes are covered by their pull request; push builds run only on main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Newest versions Spark 4.2 supports.
+          - name: latest
+            python: "3.14"
+            java: "25"
+          # What Databricks serverless environment v6 runs (Python 3.12.3, JDK 17).
+          - name: databricks
+            python: "3.12"
+            java: "17"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # Delta JARs are downloaded by Spark through Ivy on first start. One cache per
+      # matrix leg avoids both legs racing to save the same key.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.ivy2.5.2
+          key: ivy-${{ matrix.name }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: ivy-${{ matrix.name }}-
+
+      - name: Install
+        run: pip install -e '.[dev]'
+
+      - name: Lint
+        if: matrix.name == 'latest'
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Test
+        run: pytest
