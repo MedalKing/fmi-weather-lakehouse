@@ -140,8 +140,10 @@ def loaded_checksums(spark: SparkSession, target: str) -> dict[str, str]:
 
 def month_frame(spark: SparkSession, raw_dir: Path, row: manifest.ManifestRow) -> DataFrame:
     """The bronze rows for one manifest row, in BRONZE_SCHEMA."""
-    # mapInArrow, unlike a UDTF in a lateral join, doesn't carry the input row (the whole
-    # 2 MB file) along with every output row.
+    # mapInArrow streams its output in BATCH_ROWS batches. A plain Python UDTF doesn't:
+    # in a lateral join it copies the input row (the whole 2 MB file) onto every output
+    # row, and with a table argument a month still needed about 3 GB of driver heap
+    # locally, where this works in the default 1 GB.
     parsed = (
         spark.read.format("binaryFile")
         .load(str(raw_dir / row.path))
