@@ -78,7 +78,7 @@ Silver flags suspect values and keeps them: no row is removed. `hours_since_prev
 | `gap` | More than one hour since the station's previous row |
 | `stuck:<column>` | The same value for 6 or more consecutive hours (12 for humidity). Calm wind and humidity of 95 % or more are exempt |
 
-The gap and stuck checks look back into the previous month, so load months in order. Across 44 months (5.8 M station-hours), 0.9 % of rows have at least one flag.
+The gap and stuck checks look back at each station's last hours in the previous month. Load months in order, and if an earlier month is reloaded or arrives late, re-run the month after it. Because the look-back is one month, two cases go unflagged: a station that was silent for a whole calendar month gets no `gap` flag when it returns, and in a stuck run that crosses a month boundary only the later month's hours are flagged. Across 44 months (5.8 M station-hours), 0.9 % of rows have at least one flag.
 
 ## Licence
 

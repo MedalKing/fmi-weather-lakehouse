@@ -7,13 +7,19 @@ Flags are added as columns; no row is removed:
 
 Checks:
 - ``range:<column>``: the value is outside RANGES.
-- ``consistency:<measure>``: the hour's minimum > mean or mean > maximum.
+- ``consistency:<measure>``: the hour's minimum > mean, mean > maximum, or
+  minimum > maximum.
 - ``gap``: more than one hour since the station's previous row.
 - ``stuck:<column>``: the same value in STUCK_HOURS[column] or more consecutive hours.
   Values that legitimately persist (calm wind, saturated air) don't count.
 
 The gap and stuck checks look across rows, so they need the hours before the ones being
-flagged: pass them as ``context`` (silver uses the previous month).
+flagged: pass them as ``context``. Silver passes the previous month; only each station's
+last LOOKBACK_ROWS rows of it are used. Two limits follow from looking back one month:
+- a station silent for a whole calendar month has ``hours_since_previous = null`` (no
+  ``gap`` flag) at its first row after the silence, like a new station;
+- a stuck run that crosses into a new month flags only the new month's part: the
+  previous month was written before the run was long enough, and is not rewritten.
 """
 
 from __future__ import annotations
@@ -70,8 +76,12 @@ STUCK_HOURS = {
 STUCK_EXEMPT: dict[str, Callable[[Column], Column]] = {
     "wind_speed_avg_ms": lambda v: v == 0.0,
     "wind_dir_avg_deg": lambda v: v == 0.0,
-    "rel_humidity_avg_pct": lambda v: v >= 95.0,
+    # Bounded at 100: a sensor stuck above 100 % is still a stuck sensor.
+    "rel_humidity_avg_pct": lambda v: v.between(95.0, 100.0),
 }
+# Rows of context needed per station: enough for the longest stuck run before the first
+# flagged row (and the latest row, for the gap).
+LOOKBACK_ROWS = max(STUCK_HOURS.values()) - 1
 
 
 def _flag(condition: Column, name: str) -> Column:
@@ -89,55 +99,79 @@ def range_flags() -> list[Column]:
 
 def consistency_flags() -> list[Column]:
     return [
-        _flag((F.col(lo) > F.col(mean)) | (F.col(mean) > F.col(hi)), f"consistency:{name}")
+        _flag(
+            (F.col(lo) > F.col(mean)) | (F.col(mean) > F.col(hi)) | (F.col(lo) > F.col(hi)),
+            f"consistency:{name}",
+        )
         for name, lo, mean, hi in CONSISTENCY
     ]
 
 
-def _with_stuck_run(df: DataFrame, column: str) -> tuple[DataFrame, Column]:
-    """Add the length of the run of equal values each row belongs to; return the flag."""
-    by_time = Window.partitionBy("fmisid").orderBy("ts_utc")
+def _starts_run(column: str) -> Column:
+    """True where a new run of equal values starts: a change, a missing hour, or a null."""
+    value, previous = F.col(column), F.col(f"_prev_{column}")
+    hours = F.col("hours_since_previous")
+    return value.isNull() | previous.isNull() | (value != previous) | hours.isNull() | (hours != 1)
+
+
+def _stuck_flag(column: str) -> Column:
     value = F.col(column)
+    stuck = value.isNotNull() & (F.col(f"_run_len_{column}") >= STUCK_HOURS[column])
     exempt = STUCK_EXEMPT.get(column)
-    # A new run starts at a different value, after a missing hour, or at a null.
-    starts_run = (
-        value.isNull()
-        | (F.col("hours_since_previous") != 1)
-        | F.col("hours_since_previous").isNull()
-        | (value != F.lag(column).over(by_time))
-        | F.lag(column).over(by_time).isNull()
-    )
-    run_id, run_len = f"_run_{column}", f"_run_len_{column}"
-    df = df.withColumn(run_id, F.sum(starts_run.cast("int")).over(by_time))
-    df = df.withColumn(run_len, F.count("*").over(Window.partitionBy("fmisid", run_id)))
-    stuck = value.isNotNull() & (F.col(run_len) >= STUCK_HOURS[column])
     if exempt is not None:
         stuck = stuck & ~exempt(value)
-    return df, _flag(stuck, f"stuck:{column}")
+    return _flag(stuck, f"stuck:{column}")
 
 
 def add_flags(rows: DataFrame, context: DataFrame | None = None) -> DataFrame:
     """rows with hours_since_previous and qc_flags added.
 
     context holds earlier rows of the same stations (same columns as rows), used by the
-    gap and stuck checks and not returned.
+    gap and stuck checks and not returned. Only its last LOOKBACK_ROWS rows per station
+    are used.
     """
     marked = rows.withColumn("_context", F.lit(False))
     if context is not None:
-        marked = marked.unionByName(
-            context.select(*rows.columns).withColumn("_context", F.lit(True))
+        latest_first = Window.partitionBy("fmisid").orderBy(F.desc("ts_utc"))
+        tail = (
+            context.select(*rows.columns)
+            .withColumn("_n", F.row_number().over(latest_first))
+            .where(F.col("_n") <= LOOKBACK_ROWS)
+            .drop("_n")
         )
+        marked = marked.unionByName(tail.withColumn("_context", F.lit(True)))
 
+    # Three passes, each with one window spec, so Spark sorts by (fmisid, ts_utc) once
+    # rather than once per stuck column.
     by_time = Window.partitionBy("fmisid").orderBy("ts_utc")
-    seconds = F.col("ts_utc").cast("long") - F.lag(F.col("ts_utc").cast("long")).over(by_time)
-    df = marked.withColumn("hours_since_previous", (seconds / 3600).cast("int"))
+    epoch = F.col("ts_utc").cast("long")
+    # 1. The previous row's timestamp and values.
+    df = marked.withColumns(
+        {
+            "hours_since_previous": ((epoch - F.lag(epoch).over(by_time)) / 3600).cast("int"),
+            **{f"_prev_{c}": F.lag(c).over(by_time) for c in STUCK_HOURS},
+        }
+    )
+    # 2. A run id per stuck column: the number of run starts so far.
+    running = by_time.rowsBetween(Window.unboundedPreceding, Window.currentRow)
+    df = df.withColumns(
+        {f"_run_{c}": F.sum(_starts_run(c).cast("int")).over(running) for c in STUCK_HOURS}
+    )
+    # 3. The length of each row's run.
+    df = df.withColumns(
+        {
+            f"_run_len_{c}": F.count("*").over(Window.partitionBy("fmisid", f"_run_{c}"))
+            for c in STUCK_HOURS
+        }
+    )
 
-    flags = [*range_flags(), *consistency_flags(), _flag(F.col("hours_since_previous") > 1, "gap")]
-    for column in STUCK_HOURS:
-        df, flag = _with_stuck_run(df, column)
-        flags.append(flag)
-
-    helper = [c for c in df.columns if c.startswith("_run")]
+    flags = [
+        *range_flags(),
+        *consistency_flags(),
+        _flag(F.col("hours_since_previous") > 1, "gap"),
+        *(_stuck_flag(c) for c in STUCK_HOURS),
+    ]
+    helper = [c for c in df.columns if c.startswith(("_prev_", "_run_"))]
     return (
         df.where(~F.col("_context"))
         .withColumn("qc_flags", F.array_compact(F.array(*flags)))
