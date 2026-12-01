@@ -114,8 +114,10 @@ def test_reload_replaces_only_its_month(spark: SparkSession, raw: Path, target: 
     assert counts == {(2025, 6): ROWS_PER_MONTH, (2025, 7): ROWS_PER_MONTH}
     first = df.where("fmisid = 100971 AND parameter = 'TA_PT1H_AVG' AND hour(ts_utc) = 0")
     assert sorted(r.value for r in first.collect()) == [9.7, 9.8]  # July kept, June replaced
-    loaded = bronze.loaded_checksums(spark, target)
-    assert loaded == {"2025-06": june.sha256, "2025-07": july.sha256}
+    june_month, july_month = observations.Month(2025, 6), observations.Month(2025, 7)
+    assert bronze.loaded_checksum(spark, target, june_month) == june.sha256
+    assert bronze.loaded_checksum(spark, target, july_month) == july.sha256
+    assert bronze.loaded_checksum(spark, target, observations.Month(2025, 8)) is None
 
 
 def test_checksum_mismatch_fails(spark: SparkSession, raw: Path, target: str) -> None:
