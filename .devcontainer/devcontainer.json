@@ -1,0 +1,10 @@
+{
+  "name": "fmi-weather-lakehouse",
+  "build": { "dockerfile": "Dockerfile" },
+  "postCreateCommand": "pip install -e '.[dev]'",
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python", "charliermarsh.ruff"]
+    }
+  }
+}
