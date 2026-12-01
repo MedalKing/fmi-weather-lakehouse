@@ -6,7 +6,7 @@ Work in progress. The full README with an architecture diagram and the real numb
 
 ## Local development
 
-Requirements: Python 3.11+ and Java 17. Alternatively, open the repo in the dev container (`.devcontainer/`), which has both.
+Requirements: Python 3.11–3.14 and Java 17, 21 or 25 (the dev container and CI use Python 3.14 and Java 25). Alternatively, open the repo in the dev container (`.devcontainer/`), which has both.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
@@ -17,7 +17,7 @@ pytest
 
 The first Spark start downloads the Delta Lake JARs from Maven Central.
 
-Pinned versions: PySpark 4.2.0 with delta-spark 4.4.1 (delta-spark 4.4.x allows PySpark up to 4.2.0).
+Pinned versions: PySpark 4.2.0 with delta-spark 4.4.1. PySpark 4.3 exists, but no delta-spark release supports it yet (4.4.x allows PySpark up to 4.2.0). Python 3.15 and Java 27 are not supported by Spark 4.2; a local test on Java 27 fails to start the JVM.
 
 ## Licence
 

@@ -9,7 +9,7 @@ description = "PySpark and Delta Lake pipeline over Finnish Meteorological Insti
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 # Spark and Delta must match: delta-spark 4.4.x requires pyspark >=4.0.1,<=4.2.0.
 dependencies = [
     "pyspark==4.2.0",
