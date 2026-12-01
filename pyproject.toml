@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]  # PEP 639 license fields
 build-backend = "hatchling.build"
 
 [project]
@@ -10,14 +10,18 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.15"
+# No hard Spark dependency: Databricks provides its own Spark and Delta, and ingest
+# runs without Spark. Local runs and tests install the "spark" extra (via "dev").
+dependencies = []
+
+[project.optional-dependencies]
 # Spark and Delta must match: delta-spark 4.4.x requires pyspark >=4.0.1,<=4.2.0.
-dependencies = [
+spark = [
     "pyspark==4.2.0",
     "delta-spark==4.4.1",
 ]
-
-[project.optional-dependencies]
 dev = [
+    "fmi-weather-lakehouse[spark]",
     "pytest==9.2.0",
     "ruff==0.17.6",
 ]

@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
+import os
+
 from pyspark.sql import SparkSession
+
+
+def _on_databricks_or_connect() -> bool:
+    return "DATABRICKS_RUNTIME_VERSION" in os.environ or "SPARK_REMOTE" in os.environ
 
 
 def get_spark(app_name: str = "fmi-weather-lakehouse", *, local_threads: str = "*") -> SparkSession:
     """Return the active session, or build a local one with Delta Lake enabled.
 
-    On Databricks a session already exists and is returned unchanged. Locally the
-    Delta extensions are configured and the matching Delta JARs are fetched by
-    ``configure_spark_with_delta_pip``.
+    On Databricks (or any Spark Connect client) the platform's session is returned, even
+    when no session is active yet on this thread. Locally the Delta extensions are
+    configured and the matching Delta JARs are fetched by ``configure_spark_with_delta_pip``.
     """
     active = SparkSession.getActiveSession()
     if active is not None:
         return active
+    if _on_databricks_or_connect():
+        return SparkSession.builder.getOrCreate()
 
     from delta import configure_spark_with_delta_pip
 
