@@ -53,3 +53,4 @@ def test_write_atomic_cleans_up_on_failure(tmp_path, monkeypatch):
         manifest.write_atomic(target, b"new")
     assert target.read_bytes() == b"old"
     assert [p.name for p in tmp_path.iterdir()] == ["f.bin"]
+    assert target.stat().st_mode & 0o777 == 0o644
