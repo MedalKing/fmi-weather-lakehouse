@@ -152,6 +152,28 @@ python -m fmi_lakehouse.transforms.gold.dq --silver data/delta/silver --target d
 - **Lowest coverage** (network-121 stations with at least 5 years of data): island and lighthouse stations such as Kokkola Santahaka and Liperi Tuiskavanluoto (both 82.9 %, with 19 silent months).
 - **Most flags** (stations with at least a year of data): fell-top stations such as Muonio Laukukero (8.9 % of hours flagged) and Enontekiö Kilpisjärvi Saana (8.6 %). The median such station has 0.7 % of its hours flagged.
 
+## Nuuksio check against the thesis
+
+`tests/test_nuuksio.py` rebuilds Espoo Nuuksio's daily values from its hourly data and compares them with the thesis dataset (`nuuksio_daily_clean.csv`, 3,653 days of FMI's daily values), column by column, over 2016–2025. Both are committed as fixtures, so the check runs in CI. Its tolerances are the differences found:
+
+| Value | Within 0.05 °C / mm | Mean difference | Largest difference |
+|---|---|---|---|
+| `tmax_c` | 99.5 % of days (99.9 % with all 24 hours) | 0.006 °C | 11.7 °C (0.1 °C with all 24 hours) |
+| `tmin_c` | 99.9 % (99.9 %) | 0.003 °C | 8.4 °C (0.2 °C) |
+| `tavg_c` | 35 % (`tavg_c` has two decimals, the thesis one) | 0.10 °C | 3.3 °C (0.7 °C) |
+| `precip_mm` | 78 % | 0.03 mm | 5.2 mm (0.3 mm) |
+
+Where the differences come from:
+- **Days with missing hours.** Every difference in tmax or tmin above 0.2 °C is on such a day, and FMI's daily values for those days come from data the hourly download doesn't have. On 2024-05-15, for example, the hourly data has 4 hours and FMI's maximum is 23.5 °C, against 11.8 °C from those 4 hours. On 2020-09-24 the hourly data has 8 hours without any values, so `gold_daily` has the day but no values for it. A few other days lack a single value: `tavg_c` on 2024-05-15, and `precip_mm` on 2023-05-13, 2023-05-14 and 2024-05-15.
+- **Small differences on complete days.** On days with all 24 hours, FMI's extremes are still 0.1–0.2 °C apart from the hourly ones on 6 days.
+- **FMI's own checks or corrections.** On a few days FMI's daily value can't have come from the hourly values at all. On 2022-05-03 and 2022-09-02 its maximum is below the hourly maximum, by 0.3 and 0.6 °C. On 2016-06-15 its minimum is 0.2 °C above the hourly minimum. Missing hours or finer data can't explain that, so FMI's daily product must also reflect its own quality checks or corrections made between the two downloads (February and December 2026).
+- **The mean temperature.** FMI's daily mean isn't the mean of the hourly means in any window (see the gold daily section), so it agrees only to about 0.1 °C.
+- **Rounding in precipitation sums.** These differ by 0.1–0.3 mm. The thesis mapped FMI's codes −1 ("none") and 0 ("under 0.1 mm") to 0.0, and the hourly sums give 0.0 on those days as well.
+
+**Baselines.** On the thesis's test split (2024-06-30 onwards), the thesis data gives a persistence RMSE of 2.645 °C and a linear RMSE of 2.315 °C, matching the plan's 2.64 and 2.31. The rebuilt daily values give 2.651 and 2.337 °C. The test checks both.
+
+**The feature table.** Over the thesis period it has 3,638 Nuuksio rows, against 3,652. The 14 missing rows are the days below the 20-hour coverage limit, or the day before one. Its mean temperature and precipitation are taken as of 18:00 UTC (see the feature table section), so they deliberately differ from the thesis, and a linear model on them scores about 2.45 °C on the same test split.
+
 ## Licence
 
 Code: [MIT](LICENSE).
