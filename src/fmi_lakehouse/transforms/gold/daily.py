@@ -36,6 +36,14 @@ on the counts (the feature table does). ``hours_present`` and ``coverage_pct`` c
 station's hours in the tavg window. A station has a row for every day on which any of
 the windows has at least one hour.
 
+Values as of 18:00 UTC: FMI's windows for tavg (to 22:00 UTC) and precipitation (to
+06:00 UTC the next day) end after the next day's tmax window starts (18:00 UTC), so as
+inputs for predicting it they contain part of what they predict. ``tavg_18utc_c`` and
+``precip_18utc_mm`` are the same values over the tmax / tmin window, which ends at
+18:00 UTC; the feature table uses them. In a linear check (all stations, validation
+split), FMI's tavg improves next-day tmax predictions from tmin and tmax alone (RMSE
+3.090 -> 2.938 °C) only through those overlapping hours: tavg_18utc_c gives 3.089 °C.
+
     python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver \\
         --target data/delta/gold_daily
 """
@@ -84,11 +92,24 @@ DAILY_SCHEMA = StructType(
         StructField("tavg_hours", IntegerType(), nullable=False),
         StructField("precip_hours", IntegerType(), nullable=False),
         StructField("hours_present", IntegerType(), nullable=False),
+        # Mean temperature and precipitation over the tmax / tmin window instead of FMI's:
+        # everything known at 18:00 UTC on day D (for forecasting; see the docstring).
+        StructField("tavg_18utc_c", DoubleType()),
+        StructField("precip_18utc_mm", DoubleType()),
+        StructField("tavg_18utc_hours", IntegerType(), nullable=False),
+        StructField("precip_18utc_hours", IntegerType(), nullable=False),
         StructField("coverage_pct", DoubleType(), nullable=False),
         StructField("year", IntegerType(), nullable=False),
     ]
 )
-COUNT_COLUMNS = ["minmax_hours", "tavg_hours", "precip_hours", "hours_present"]
+COUNT_COLUMNS = [
+    "minmax_hours",
+    "tavg_hours",
+    "precip_hours",
+    "hours_present",
+    "tavg_18utc_hours",
+    "precip_18utc_hours",
+]
 STATION_COLUMNS = ["station_name", "latitude", "longitude", "region", "in_station_list"]
 TEMP_RANGE_FLAGS = [f"range:{c}" for c in ("air_temp_max_c", "air_temp_min_c", "air_temp_avg_c")]
 
@@ -137,11 +158,17 @@ def daily_frame(silver: DataFrame) -> DataFrame:
         {
             "tmax": _without("air_temp_max_c", TEMP_RANGE_FLAGS),
             "tmin": _without("air_temp_min_c", TEMP_RANGE_FLAGS),
+            "tavg": _without("air_temp_avg_c", TEMP_RANGE_FLAGS),
+            "precip": _precip(),
         },
         [
             F.max("tmax").alias("tmax_c"),
             F.min("tmin").alias("tmin_c"),
             F.count("tmax").alias("minmax_hours"),
+            F.round(F.avg("tavg"), 2).alias("tavg_18utc_c"),
+            F.count("tavg").alias("tavg_18utc_hours"),
+            F.round(F.sum("precip"), 1).alias("precip_18utc_mm"),
+            F.count("precip").alias("precip_18utc_hours"),
         ],
     )
     tavg = _by_window(

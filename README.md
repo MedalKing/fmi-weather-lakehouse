@@ -104,6 +104,8 @@ python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver --targe
 
 **Coverage.** `minmax_hours`, `tavg_hours` and `precip_hours` count the valid hours behind each value, out of 24. `hours_present` and `coverage_pct` count the station's hours in the mean-temperature window. Values are computed even from a few hours, so filter on the counts. Against FMI, tmax differs by under 0.1 °C on average once 19 or more hours are present, and by about 1.3 °C with 6–12 hours.
 
+**Values as of 18:00 UTC.** FMI's windows for mean temperature (until 22:00 UTC) and precipitation (until 06:00 UTC the next day) run past 18:00 UTC, when the next day's maximum-temperature window starts. Used to predict that maximum, they contain part of what they predict. `tavg_18utc_c` and `precip_18utc_mm` are the same values over the 18–18 UTC window, and the feature table uses them. In a linear check, FMI's mean temperature improves next-day predictions (RMSE 3.090 → 2.938 °C) only through those overlapping hours: the 18 UTC version gives 3.089 °C.
+
 **Precipitation codes.** FMI's daily data uses −1 for "no precipitation", which the thesis mapped to 0. The hourly data has one −1 in ten years, and it is mapped to 0 the same way. Stations without a rain gauge have `precip_mm` null.
 
 Over 2016–2025 the table has 698,942 station-days from 211 stations. 97.7 % of them have all 24 hours, and 98.7 % have at least 20 hours of temperature in both windows. The first and last days (31 December 2015 and 1 January 2026) are partial, because the windows extend past the downloaded months.

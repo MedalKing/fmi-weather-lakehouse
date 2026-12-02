@@ -202,3 +202,18 @@ def test_build_writes_a_partitioned_table(spark: SparkSession, tmp_path: Path) -
     assertSchemaEqual(table.schema, daily.DAILY_SCHEMA, ignoreNullable=True)
     detail = spark.sql(f"DESCRIBE DETAIL delta.`{target}`").first()
     assert detail.partitionColumns == ["year"]
+
+
+def test_values_as_of_18_utc_use_the_tmax_window(spark: SparkSession) -> None:
+    rows = [
+        (at(-5), {"air_temp_avg_c": 1.0, "precip_mm": 0.5}),  # 19:00 on D-1: day D
+        (at(18), {"air_temp_avg_c": 3.0, "precip_mm": 1.0}),  # 18:00 on D: day D
+        (at(19), {"air_temp_avg_c": 9.0, "precip_mm": 4.0}),  # 19:00 on D: day D+1
+    ]
+    days = days_of(spark, rows)
+    got = {
+        d: (r.tavg_18utc_c, r.tavg_18utc_hours, r.precip_18utc_mm, r.precip_18utc_hours)
+        for d, r in days.items()
+        if r.tavg_18utc_hours
+    }
+    assert got == {D: (2.0, 2, 1.5, 2), D + timedelta(days=1): (9.0, 1, 4.0, 1)}
