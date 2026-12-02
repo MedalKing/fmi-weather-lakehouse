@@ -1,10 +1,12 @@
 """Draw docs/images/baselines-map{,-dark}.png: linear-model RMSE per station on a map.
 
 Reads gold_baselines (a Delta path) and Natural Earth's public-domain country borders
-(ne_50m_admin_0_countries.geojson, https://www.naturalearthdata.com/), and writes a
-light and a dark version for the README.
+as GeoJSON, and writes a light and a dark version for the README. Natural Earth
+(https://www.naturalearthdata.com/) publishes shapefiles; the GeoJSON used is from its
+GitHub mirror, release v5.1.2.
 
     pip install matplotlib==3.11.2
+    curl -LO https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_50m_admin_0_countries.geojson
     python scripts/plot_baselines_map.py --baselines data/delta/gold_baselines \\
         --countries ne_50m_admin_0_countries.geojson
 """
@@ -52,7 +54,9 @@ THEMES = {
         "border": "#4d4d4d",
     },
 }
-NEIGHBOURS = {"Sweden", "Norway", "Russia", "Estonia", "Aland"}
+# Natural Earth lists Åland separately; it is part of Finland (and has stations).
+FINLAND = {"Finland", "Aland"}
+NEIGHBOURS = {"Sweden", "Norway", "Russia", "Estonia"}
 # Selective direct labels: the extremes and the thesis station, each placed over empty
 # sea or land (offsets in points) with a leader line.
 LABELS = {
@@ -68,16 +72,16 @@ def _polygons(geometry: dict) -> list[list[list[float]]]:
     return [p[0] for p in rings] if geometry["type"] == "MultiPolygon" else [rings[0]]
 
 
-def draw(table, countries: dict, theme: str, out: Path) -> None:  # noqa: ANN001
+def draw(table, countries: dict, theme: str, out: Path, scored: int) -> None:
     t = THEMES[theme]
     fig, ax = plt.subplots(figsize=(6.4, 8.6), dpi=150)
     fig.patch.set_facecolor(t["surface"])
     ax.set_facecolor(t["surface"])
     for feature in countries["features"]:
         name = feature["properties"]["ADMIN"]
-        if name != "Finland" and name not in NEIGHBOURS:
+        if name not in FINLAND and name not in NEIGHBOURS:
             continue
-        fill = t["finland"] if name == "Finland" else t["neighbour"]
+        fill = t["finland"] if name in FINLAND else t["neighbour"]
         for ring in _polygons(feature["geometry"]):
             xy = [(lon * SCALE_X, lat) for lon, lat in ring]
             ax.add_patch(Polygon(xy, facecolor=fill, edgecolor=t["border"], linewidth=0.6))
@@ -125,15 +129,17 @@ def draw(table, countries: dict, theme: str, out: Path) -> None:  # noqa: ANN001
         color=t["text"],
         fontsize=11,
         loc="left",
+        pad=30,
     )
-    ax.text(  # top left, over Norway and the sea, where there are no stations
+    ax.text(  # under the title, above the map
         0.0,
         1.0,
-        f"{len(table)} stations. Lower is better.\nBorders: Natural Earth.",
+        f"{len(table)} of the {scored} scored stations; the others aren't in FMI's station"
+        "\nlist, so have no coordinates. Lower is better. Borders: Natural Earth.",
         transform=ax.transAxes,
         fontsize=8,
         color=t["muted"],
-        va="top",
+        va="bottom",
     )
     fig.savefig(out, facecolor=t["surface"], bbox_inches="tight")
     plt.close(fig)
@@ -144,10 +150,18 @@ def main() -> None:
     parser.add_argument("--baselines", default="data/delta/gold_baselines")
     parser.add_argument("--countries", required=True, type=Path)
     args = parser.parse_args()
-    table = read_table(get_spark("baselines-map"), args.baselines).toPandas()
-    countries = json.loads(args.countries.read_text())
-    draw(table, countries, "light", IMAGES / "baselines-map.png")
-    draw(table, countries, "dark", IMAGES / "baselines-map-dark.png")
+    spark = get_spark("baselines-map")
+    try:
+        table = read_table(spark, args.baselines).toPandas()
+    finally:
+        spark.stop()
+    scored = len(table)
+    # A fixed order, so overlapping dots are drawn the same way on every run (the worst
+    # on top). Stations missing from the station list have no coordinates.
+    table = table.dropna(subset=["latitude", "longitude"]).sort_values(["rmse_linear_c", "fmisid"])
+    countries = json.loads(args.countries.read_text(encoding="utf-8"))
+    draw(table, countries, "light", IMAGES / "baselines-map.png", scored)
+    draw(table, countries, "dark", IMAGES / "baselines-map-dark.png", scored)
 
 
 if __name__ == "__main__":

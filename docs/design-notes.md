@@ -72,7 +72,7 @@ Silver flags suspect values and keeps them: no row is removed. `hours_since_prev
 
 | Flag | Rule |
 |---|---|
-| `range:<column>` | Outside physical limits, or outside Finland's records plus a margin (FMI weather records; the sources are cited in `quality.py`) |
+| `range:<column>` | Outside physical limits, or outside Finland's records plus a margin (FMI weather records; the sources are cited in [quality.py](../src/fmi_lakehouse/transforms/quality.py)) |
 | `consistency:air_temp`, `consistency:wind_speed` | The hour's minimum is above its mean, or its mean is above its maximum |
 | `gap` | More than one hour since the station's previous row |
 | `stuck:<column>` | The same value for 6 or more consecutive hours (12 for humidity). Calm wind and humidity of 95 % or more are exempt |
@@ -125,7 +125,7 @@ python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily -
 - **Thesis inputs:** `tmin_c`, `tavg_c`, `tmax_c`, `precip_mm`, and the day of the year as `dayofyear_sin` and `dayofyear_cos`, from (day − 1) / 365.25 as in the thesis.
 - **Added inputs:** the highest temperature 1 and 2 days back, the mean temperature 1 day back, the 3- and 7-day mean temperature, the 7-day mean of the daily highs, and the 7-day precipitation total.
   - Which lags and windows to use is a judgment call; this is a small, conventional set.
-  - In a linear check they barely help: RMSE 2.973 → 2.967 °C for all stations, and 2.602 → 2.599 °C for Nuuksio. This check uses the 18 UTC inputs without precipitation, so stations without a rain gauge count, and the rows that have every lag. That's why its baseline differs from the check above. Predicting that tomorrow's high equals today's gives 3.108 °C.
+  - In a linear check they barely help: RMSE 2.973 → 2.967 °C for all stations, and 2.602 → 2.599 °C for Nuuksio. This check uses the 18 UTC inputs without precipitation, so stations without a rain gauge count, and the rows that have every lag. That's why its baseline differs from the check above. Predicting that tomorrow's high equals today's gives 3.108 °C in this check: pooled over all stations, on the validation split, unlike the per-station test-split RMSEs in the baselines section.
 - **Lags and windows count calendar days, not rows,** and are computed per station. If a day is missing, its lag is null; a 7-day mean needs all 7 days. A gap can't make an older day look like yesterday, and one station's days never leak into another's.
 - **Only well-covered days are used:** each daily value counts only when at least 20 of its 24 hours are valid. Against FMI's daily data, tmax is within 0.1 °C on average from 19 hours up, but off by 0.3 °C at 16–18 hours. A row needs all three temperatures for its own day and the highest temperature for the next day. Precipitation can be null: about 40 % of the rows have none, mostly from stations without a rain gauge.
 - **Split:** the thesis split its rows in time order, 70 / 15 / 15 %. For 2016-01-01 to 2025-12-30 that gives fixed dates, which every station uses:
@@ -153,7 +153,7 @@ python -m fmi_lakehouse.transforms.gold.dq --silver data/delta/silver --target d
 
 ## Gold: per-station baselines
 
-`gold_baselines` scores two simple predictions of the next day's highest temperature at each station on the test split (from 2024-06-30), "the thesis baseline at scale":
+`gold_baselines` scores two simple predictions of the next day's highest temperature at each station on the test split (from 2024-06-30), running the thesis's baselines across every station:
 - **Persistence:** tomorrow's high equals today's.
 - **Linear regression** (ordinary least squares) on the thesis inputs from `gold_features`: lowest, mean and highest temperature, and the day of the year. It's fitted per station on the training split only.
   - Precipitation is added for stations that report it on at least 95 % of their training days (103 of 196).
@@ -176,8 +176,8 @@ On Databricks the job's `gold_baselines` task also logs each build as an MLflow 
 
 **Comparison with the thesis.**
 - **Persistence:** it uses only the daily high, which matches FMI's, so it agrees with the thesis.
-- **Linear model:** it scores worse than in the thesis (2.45 against 2.31 °C). That's expected: the thesis's mean temperature and precipitation overlapped the target's time window, and these inputs don't (see the feature table section).
-- **Sanity check against the thesis data:** a linear model on the thesis data itself reproduces its 2.31 °C (see the Nuuksio check).
+- **Linear model:** it scores worse than in the thesis (2.45 against 2.31 °C). That's expected: the thesis's mean temperature and precipitation overlapped the target's time window, and these inputs don't (see [Gold: next-day temperature features](#gold-next-day-temperature-features)).
+- **Sanity check against the thesis data:** a linear model on the thesis data itself reproduces its 2.31 °C (see the [Nuuksio check](#nuuksio-check-against-the-thesis)).
 
 ## Nuuksio check against the thesis
 
@@ -194,12 +194,12 @@ Where the differences come from:
 - **Days with missing hours.** Every difference in tmax or tmin above 0.2 °C is on such a day, and FMI's daily values for those days come from data the hourly download doesn't have. On 2024-05-15, for example, the hourly data has 4 hours and FMI's maximum is 23.5 °C, against 11.8 °C from those 4 hours. On 2020-09-24 the hourly data has 8 hours without any values, so `gold_daily` has the day but no values for it. A few other days lack a single value: `tavg_c` on 2024-05-15, and `precip_mm` on 2023-05-13, 2023-05-14 and 2024-05-15.
 - **Small differences on complete days.** On days with all 24 hours, FMI's extremes are still 0.1–0.2 °C apart from the hourly ones on 6 days.
 - **FMI's own checks or corrections.** On a few days FMI's daily value can't have come from the hourly values at all. On 2022-05-03 and 2022-09-02 its maximum is below the hourly maximum, by 0.3 and 0.6 °C. On 2016-06-15 its minimum is 0.2 °C above the hourly minimum. Missing hours or finer data can't explain that, so FMI's daily product must also reflect its own quality checks or corrections made between the two downloads (February and December 2026).
-- **The mean temperature.** FMI's daily mean isn't the mean of the hourly means in any window (see the gold daily section), so it agrees only to about 0.1 °C.
+- **The mean temperature.** FMI's daily mean isn't the mean of the hourly means in any window (see [Gold: daily values per station](#gold-daily-values-per-station)), so it agrees only to about 0.1 °C.
 - **Rounding in precipitation sums.** These differ by 0.1–0.3 mm. The thesis mapped FMI's codes −1 ("none") and 0 ("under 0.1 mm") to 0.0, and the hourly sums give 0.0 on those days as well.
 
 **Baselines.** On the thesis's test split (2024-06-30 onwards), the thesis data gives a persistence RMSE of 2.645 °C and a linear RMSE of 2.315 °C, matching the thesis's 2.64 and 2.31. The rebuilt daily values give 2.651 and 2.337 °C. The test checks both.
 
-**The feature table.** Over the thesis period it has 3,638 Nuuksio rows, against 3,652. The 14 missing rows are the days below the 20-hour coverage limit, or the day before one. Its mean temperature and precipitation are taken as of 18:00 UTC (see the feature table section), so they deliberately differ from the thesis, and a linear model on them scores about 2.45 °C on the same test split.
+**The feature table.** Over the thesis period it has 3,638 Nuuksio rows, against 3,652. The 14 missing rows are the days below the 20-hour coverage limit, or the day before one. Its mean temperature and precipitation are taken as of 18:00 UTC (see [Gold: next-day temperature features](#gold-next-day-temperature-features)), so they deliberately differ from the thesis, and a linear model on them scores about 2.45 °C on the same test split.
 
 ## Databricks job
 
@@ -217,7 +217,7 @@ databricks bundle run fmi_pipeline                         # months=changed (def
 databricks bundle run fmi_pipeline --params months=all     # re-merge every month in silver
 ```
 
-- **Tables** are Unity Catalog managed Delta tables in `workspace.fmi_weather` (`bronze`, `silver`, `gold_daily`, `gold_features`, `gold_dq`, `gold_baselines`). The raw files are read from the volume `/Volumes/workspace/fmi_weather/raw` (see "Upload to Databricks"). The catalog, schema and volume are bundle variables.
+- **Tables** are Unity Catalog managed Delta tables in `workspace.fmi_weather` (`bronze`, `silver`, `gold_daily`, `gold_features`, `gold_dq`, `gold_baselines`). The raw files are read from the volume `/Volumes/workspace/fmi_weather/raw` (see [Upload to Databricks](#upload-to-databricks)). The catalog, schema and volume are bundle variables.
 - **Incremental runs.**
   - Bronze skips months whose file is already loaded.
   - Silver merges only the months whose inputs changed since it last merged them, plus the month after each, because the quality flags look back one month. A month's inputs are its bronze source file and the station list, and their checksums are recorded per month in `silver_sources`.
@@ -242,4 +242,29 @@ The screenshot is of the full load, which ran before the `gold_baselines` task w
 
 Two months (2025-06 and 2025-07) were loaded by a test run just before, so bronze and silver did 118 months in this run; the counts are the tables' totals. Every count equals the local build's. On serverless, bronze took about 8 s per month, against about 30 s locally.
 
-**Re-runs.** A run with nothing new takes 3.3 min: bronze checks the 120 checksums in 2.2 min, silver finds 0 of 120 months to merge, and the gold tables are rebuilt in under half a minute each. The first run after `silver_sources` was introduced had no checksums recorded yet. It re-checked all 120 months, found no changes in any of them, and recorded them, taking 18.3 min once.
+**Re-runs.** Before the baselines task was added, a run with nothing new took 3.3 min; with it, 5.6 min. In the 3.3-minute run: bronze checks the 120 checksums in 2.2 min, silver finds 0 of 120 months to merge, and the gold tables are rebuilt in under half a minute each. The first run after `silver_sources` was introduced had no checksums recorded yet. It re-checked all 120 months, found no changes in any of them, and recorded them, taking 18.3 min once.
+
+## Scaling up
+
+More stations need no code changes: ingest asks for all of Finland, and the station list is a table. Extra parameters or 10-minute data follow the same design but need code changes:
+- **The parameter list:** `observations.PARAMETERS` and silver's `MEASURES`, which must match.
+- **The stored query and request size:** 10-minute data has six times as many rows per month, so a month would need several requests.
+- **The on-the-hour filter in silver:** it drops rows that aren't on the hour.
+- **The 24-hour day:** in gold daily, `HOURS_PER_DAY` and the hour counts.
+
+## Development
+
+- **Dependencies:**
+  - PySpark (with pandas and PyArrow) and delta-spark are in the `spark` extra, which `dev` includes.
+  - The base package has no Spark dependency: Databricks provides its own Spark and Delta, and ingest doesn't use Spark.
+  - The Databricks SDK, used by the upload, is in the `databricks` extra.
+- **Pinned versions:**
+  - PySpark 4.2.0 with delta-spark 4.4.1. PySpark 4.3 exists, but no delta-spark release supports it yet: 4.4.x allows PySpark up to 4.2.0.
+  - pandas stays below 3, because `pyspark.pandas` 4.2 doesn't import with pandas 3.1 (SPARK-61360).
+  - Spark 4.2 doesn't support Python 3.15 or Java 27; a local test on Java 27 fails to start the JVM.
+- **First start:** Spark downloads the Delta Lake JARs from Maven Central.
+- **CI:** two jobs run side by side on a self-hosted runner, each with three pytest workers:
+  - Python 3.14 with Java 25, plus the lint (`ruff check`, `ruff format --check`);
+  - Python 3.12 with Java 17, the versions Databricks serverless runs.
+- **Console scripts:** each transform also has one (`fmi-bronze`, `fmi-silver`, …), and the Databricks job runs them as wheel tasks.
+
