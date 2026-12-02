@@ -1,33 +1,40 @@
-"""Gold daily: one row per station and local day, aggregated from hourly silver.
+"""Gold daily: one row per station and day, aggregated from hourly silver as FMI does.
 
-Day boundary: the local calendar day in Finland (Europe/Helsinki), as in the thesis,
-whose daily data came with local dates. A local day is 23, 24 or 25 hours long, so
-coverage is measured against that day's actual length (``hours_expected``).
+The thesis used FMI's daily statistics, so each value is aggregated over the window FMI
+uses for it. The windows were found empirically, by comparing every candidate window
+with FMI's daily data for all stations in 2024 (and Espoo Nuuksio, 2016-2025):
 
-Values per day, from the hourly silver columns:
-- ``tmax_c``: the highest hourly maximum (``air_temp_max_c``);
-- ``tmin_c``: the lowest hourly minimum (``air_temp_min_c``);
-- ``tavg_c``: the mean of the hourly means (``air_temp_avg_c``);
-- ``precip_mm``: the sum of the hourly amounts (``precip_mm``).
+| value       | hourly source            | window for day D            | match with FMI       |
+|-------------|--------------------------|-----------------------------|----------------------|
+| ``tmax_c``  | max of ``air_temp_max_c`` | D-1 18:00 to D 18:00 UTC    | 99.4 % exact         |
+| ``tmin_c``  | min of ``air_temp_min_c`` | D-1 18:00 to D 18:00 UTC    | 99.4 % exact         |
+| ``tavg_c``  | mean of ``air_temp_avg_c``| D-1 22:00 to D 22:00 UTC    | mean error 0.11 °C   |
+| ``precip_mm``| sum of ``precip_mm``     | D 06:00 to D+1 06:00 UTC    | mean error 0.04 mm   |
 
-FMI's own daily statistics are computed differently (for example over other periods),
-so these values can differ slightly from the daily data the thesis used; the Nuuksio
-check (issue #17) measures by how much.
+The windows are fixed in UTC, so every day is 24 hours (no daylight-saving days). An
+hourly value stamped T covers the hour before T, so a window "18:00 to 18:00" holds the
+values stamped 19:00 ... 18:00. FMI's daily mean temperature isn't the mean of the
+hourly means in any window (it is probably computed from other data); the window above
+is the closest. A Finnish calendar day (local midnight to midnight) was the first
+choice and is measurably worse: tmax / tmin / tavg / precipitation errors of 0.20 /
+0.34 / 0.26 °C / 1.06 mm.
 
-Hourly values with a ``range:`` or ``consistency:`` flag are left out: they are sensor
-errors, not weather. A temperature fault drops all three temperatures of that hour: the
-faulty readings in the data come as pairs such as -60.1 / +40.0, where only one of the
-two is out of range. Other flags (``gap``, ``stuck:``) only mark values as suspect, so
-those values are used. Each aggregate has a
-count of the hours it used, and ``coverage_pct`` / ``temp_coverage_pct`` give the share
-of the day's hours; values are computed even from a few hours, and users filter on
-coverage (the feature table does).
+Faulty values: an hour with a ``range:`` flag on any of its temperatures has all three
+temperatures left out (the faults in the data come as pairs such as -60.1 / +40.0,
+where only one value is out of range; FMI's daily data leaves those hours out too).
+Precipitation with a ``range:`` flag is left out. ``consistency:``, ``gap`` and
+``stuck:`` flags only mark values as suspect, and the values are used: most
+temperature consistency flags are off by 0.1-0.2 °C, and FMI's daily values keep them.
 
 Precipitation codes: FMI's daily data uses -1 for "no precipitation" and 0 for "under
 0.1 mm"; the thesis mapped both to 0.0. The hourly data has no such codes (an amount or
 0.0), except for one -1 in ten years, which the same rule maps to 0.0.
 
-A station has a row for every local day on which it reported at least one hour.
+Coverage: ``minmax_hours``, ``tavg_hours`` and ``precip_hours`` count the valid hours
+behind each value (out of 24). Values are computed even from a few hours; users filter
+on the counts (the feature table does). ``hours_present`` and ``coverage_pct`` count the
+station's hours in the tavg window. A station has a row for every day on which any of
+the windows has at least one hour.
 
     python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver \\
         --target data/delta/gold_daily
@@ -36,8 +43,6 @@ A station has a row for every local day on which it reported at least one hour.
 from __future__ import annotations
 
 import argparse
-from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
@@ -53,8 +58,14 @@ from pyspark.sql.types import (
 
 from fmi_lakehouse.transforms.gold import read_table, write_table
 
-LOCAL_TZ = "Europe/Helsinki"
+HOURS_PER_DAY = 24
 NO_PRECIPITATION = -1.0  # FMI's code for "no precipitation" (thesis: mapped to 0.0)
+
+# Hours added to an hourly timestamp before taking its UTC date, per window. A value
+# stamped T covers (T - 1 h, T], so the window (D-1 18:00, D 18:00] is the dates of T + 5 h.
+MINMAX_SHIFT = 5  # (D-1 18:00, D 18:00]
+TAVG_SHIFT = 1  # (D-1 22:00, D 22:00]
+PRECIP_SHIFT = -7  # (D 06:00, D+1 06:00]
 
 DAILY_SCHEMA = StructType(
     [
@@ -69,44 +80,30 @@ DAILY_SCHEMA = StructType(
         StructField("tmin_c", DoubleType()),
         StructField("tavg_c", DoubleType()),
         StructField("precip_mm", DoubleType()),
-        StructField("hours_expected", IntegerType(), nullable=False),
-        StructField("hours_present", IntegerType(), nullable=False),
-        StructField("temp_hours", IntegerType(), nullable=False),
+        StructField("minmax_hours", IntegerType(), nullable=False),
+        StructField("tavg_hours", IntegerType(), nullable=False),
         StructField("precip_hours", IntegerType(), nullable=False),
+        StructField("hours_present", IntegerType(), nullable=False),
         StructField("coverage_pct", DoubleType(), nullable=False),
-        StructField("temp_coverage_pct", DoubleType(), nullable=False),
         StructField("year", IntegerType(), nullable=False),
     ]
 )
+COUNT_COLUMNS = ["minmax_hours", "tavg_hours", "precip_hours", "hours_present"]
+STATION_COLUMNS = ["station_name", "latitude", "longitude", "region", "in_station_list"]
+TEMP_RANGE_FLAGS = [f"range:{c}" for c in ("air_temp_max_c", "air_temp_min_c", "air_temp_avg_c")]
 
 
-def local_date(ts_utc: Column) -> Column:
-    """The Finnish calendar date of a UTC timestamp, independent of the session time zone.
+def window_date(ts_utc: Column, shift_hours: int) -> Column:
+    """The UTC date of ts_utc + shift_hours, independent of the session time zone.
 
-    from_utc_timestamp shifts the instant by Helsinki's offset at that moment; the date is
-    then taken from epoch microseconds, not with to_date, which would use the session
-    time zone.
+    Computed from epoch microseconds, not with to_date, which would use the session time
+    zone.
     """
-    shifted = F.unix_micros(F.from_utc_timestamp(ts_utc, LOCAL_TZ))
-    return F.date_from_unix_date(F.floor(shifted / 86_400_000_000).cast("int"))
+    micros = F.unix_micros(ts_utc) + shift_hours * 3_600_000_000
+    return F.date_from_unix_date(F.floor(micros / 86_400_000_000).cast("int"))
 
 
-def day_lengths(spark: SparkSession, first: date, last: date) -> DataFrame:
-    """(date, hours_expected) for each local day from first to last: 23, 24 or 25."""
-    tz, utc = ZoneInfo(LOCAL_TZ), ZoneInfo("UTC")
-
-    def start(d: date) -> datetime:
-        return datetime(d.year, d.month, d.day, tzinfo=tz).astimezone(utc)
-
-    rows, d = [], first
-    while d <= last:
-        nxt = d + timedelta(days=1)
-        rows.append((d, int((start(nxt) - start(d)).total_seconds() // 3600)))
-        d = nxt
-    return spark.createDataFrame(rows, "date date, hours_expected int")
-
-
-def _valid(column: str, *flags: str) -> Column:
+def _without(column: str, flags: list[str]) -> Column:
     """The hourly value, or null if any of flags is in qc_flags."""
     bad = F.lit(False)
     for flag in flags:
@@ -117,50 +114,67 @@ def _valid(column: str, *flags: str) -> Column:
 def _precip() -> Column:
     value = F.col("precip_mm")
     return F.when(value == NO_PRECIPITATION, F.lit(0.0)).otherwise(
-        _valid("precip_mm", "range:precip_mm")
+        _without("precip_mm", ["range:precip_mm"])
     )
 
 
-TEMP_COLUMNS = (("air_temp_max_c", "tmax"), ("air_temp_min_c", "tmin"), ("air_temp_avg_c", "tavg"))
-TEMP_FLAGS = (*(f"range:{c}" for c, _ in TEMP_COLUMNS), "consistency:air_temp")
-STATION_COLUMNS = ["station_name", "latitude", "longitude", "region", "in_station_list"]
-
-
-def daily_frame(spark: SparkSession, silver: DataFrame) -> DataFrame:
-    hourly = silver.select(
+def _by_window(
+    silver: DataFrame, shift: int, values: dict[str, Column], aggs: list[Column]
+) -> DataFrame:
+    """values per hour, keyed by the window's date, aggregated with aggs."""
+    keyed = silver.select(
         "fmisid",
-        local_date(F.col("ts_utc")).alias("date"),
-        *(_valid(c, *TEMP_FLAGS).alias(alias) for c, alias in TEMP_COLUMNS),
-        _precip().alias("precip"),
+        window_date(F.col("ts_utc"), shift).alias("date"),
+        *(v.alias(k) for k, v in values.items()),
     )
-    days = hourly.groupBy("fmisid", "date").agg(
-        F.max("tmax").alias("tmax_c"),
-        F.min("tmin").alias("tmin_c"),
-        # Rounded to remove floating-point noise (sums like 87.69999999999999); the hourly
-        # values have one decimal.
-        F.round(F.avg("tavg"), 2).alias("tavg_c"),
-        F.round(F.sum("precip"), 1).alias("precip_mm"),
-        F.count("*").cast("int").alias("hours_present"),
-        F.count("tavg").cast("int").alias("temp_hours"),
-        F.count("precip").cast("int").alias("precip_hours"),
+    return keyed.groupBy("fmisid", "date").agg(*aggs)
+
+
+def daily_frame(silver: DataFrame) -> DataFrame:
+    minmax = _by_window(
+        silver,
+        MINMAX_SHIFT,
+        {
+            "tmax": _without("air_temp_max_c", TEMP_RANGE_FLAGS),
+            "tmin": _without("air_temp_min_c", TEMP_RANGE_FLAGS),
+        },
+        [
+            F.max("tmax").alias("tmax_c"),
+            F.min("tmin").alias("tmin_c"),
+            F.count("tmax").alias("minmax_hours"),
+        ],
     )
+    tavg = _by_window(
+        silver,
+        TAVG_SHIFT,
+        {"tavg": _without("air_temp_avg_c", TEMP_RANGE_FLAGS)},
+        [
+            # Rounded to remove floating-point noise; the hourly values have one decimal.
+            F.round(F.avg("tavg"), 2).alias("tavg_c"),
+            F.count("tavg").alias("tavg_hours"),
+            F.count("*").alias("hours_present"),
+        ],
+    )
+    precip = _by_window(
+        silver,
+        PRECIP_SHIFT,
+        {"precip": _precip()},
+        [
+            F.round(F.sum("precip"), 1).alias("precip_mm"),
+            F.count("precip").alias("precip_hours"),
+        ],
+    )
+    keys = ["fmisid", "date"]
+    days = minmax.join(tavg, keys, "full_outer").join(precip, keys, "full_outer")
+    days = days.fillna(0, subset=COUNT_COLUMNS)
     # Station attributes are joined after aggregating, not aggregated with max(): string
     # aggregates make Spark fall back to a sort-based aggregation, which ran out of memory
     # on the full dataset with the default 1 GB heap.
     stations = silver.select("fmisid", *STATION_COLUMNS).distinct()
     days = days.join(F.broadcast(stations), "fmisid", "left")
-    # From silver's timestamps rather than from days, which would compute the aggregation
-    # twice.
-    bounds = silver.agg(local_date(F.min("ts_utc")), local_date(F.max("ts_utc"))).first()
-    if bounds[0] is None:
-        lengths = spark.createDataFrame([], "date date, hours_expected int")
-    else:
-        lengths = day_lengths(spark, bounds[0], bounds[1])
-    days = days.join(F.broadcast(lengths), "date")
     return days.withColumns(
         {
-            "coverage_pct": F.round(100 * F.col("hours_present") / F.col("hours_expected"), 1),
-            "temp_coverage_pct": F.round(100 * F.col("temp_hours") / F.col("hours_expected"), 1),
+            "coverage_pct": F.round(100 * F.col("hours_present") / HOURS_PER_DAY, 1),
             "year": F.year("date"),
         }
     ).select(*DAILY_SCHEMA.fieldNames())
@@ -168,7 +182,7 @@ def daily_frame(spark: SparkSession, silver: DataFrame) -> DataFrame:
 
 def build(spark: SparkSession, silver: str, target: str) -> int:
     """Rebuild the daily table from silver; returns its row count."""
-    write_table(daily_frame(spark, read_table(spark, silver)), target, DAILY_SCHEMA, ["year"])
+    write_table(daily_frame(read_table(spark, silver)), target, DAILY_SCHEMA, ["year"])
     return read_table(spark, target).count()
 
 
