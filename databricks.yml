@@ -1,0 +1,40 @@
+# Databricks Asset Bundle: deploys the transforms as one Lakeflow job (resources/).
+# The workspace comes from the environment (DATABRICKS_HOST or a CLI profile), so no
+# workspace URL is in the repo.
+#
+#   databricks bundle deploy            # builds the wheel and deploys the job (target dev)
+#   databricks bundle run fmi_pipeline  # runs it
+bundle:
+  name: fmi-weather-lakehouse
+
+include:
+  - resources/*.yml
+
+# The job runs the wheel; the workspace copy of the repo doesn't need tests or fixtures.
+sync:
+  exclude:
+    - tests/**
+    - scripts/**
+
+artifacts:
+  default:
+    type: whl
+    build: uv build --wheel
+    path: .
+
+variables:
+  catalog:
+    description: Unity Catalog catalog for the volume and the tables
+    default: workspace
+  schema:
+    description: Schema for the volume and the tables
+    default: fmi_weather
+  volume:
+    description: Volume with the raw files and manifest (fmi-upload)
+    default: raw
+
+targets:
+  dev:
+    # Development mode: the job is named "[dev <user>] ..." and its schedule is paused.
+    mode: development
+    default: true

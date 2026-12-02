@@ -26,12 +26,24 @@ spark = [
     # pin once the PySpark we use includes it.
     "pandas>=2.2,<3",
 ]
+# Uploading raw files to a Unity Catalog volume (fmi_lakehouse.ingest.upload).
+databricks = ["databricks-sdk==0.167.0"]
 dev = [
-    "fmi-weather-lakehouse[spark]",
+    "fmi-weather-lakehouse[spark,databricks]",
     "pytest==9.2.0",
     "pytest-xdist==3.8.0",  # pytest -n <workers>; each worker has its own Spark session
     "ruff==0.17.6",
 ]
+
+# One command per transform: the Databricks job runs them as python_wheel_task entry
+# points (databricks.yml), and they work the same locally.
+[project.scripts]
+fmi-bronze = "fmi_lakehouse.transforms.bronze:main"
+fmi-silver = "fmi_lakehouse.transforms.silver:main"
+fmi-gold-daily = "fmi_lakehouse.transforms.gold.daily:main"
+fmi-gold-features = "fmi_lakehouse.transforms.gold.features:main"
+fmi-gold-dq = "fmi_lakehouse.transforms.gold.dq:main"
+fmi-upload = "fmi_lakehouse.ingest.upload:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fmi_lakehouse"]

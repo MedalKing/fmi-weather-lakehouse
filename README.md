@@ -33,6 +33,24 @@ python -m fmi_lakehouse.ingest.observations 2016-01:2025-12    # a range; comple
 
 Each month is one request (the hourly query allows at most 744 hours) and is stored as gzipped raw XML (`multipointcoverage`). A month takes about 3–4 minutes to download and is about 17 MB of XML, or 2.2 MB gzipped. Pass `--force` to download complete months again.
 
+## Upload to Databricks
+
+Ingest runs outside Databricks. The raw files and the manifest are then uploaded to a Unity Catalog volume, `/Volumes/workspace/fmi_weather/raw`, keeping the same layout as `data/raw/`, so the job on Databricks can read them.
+
+```bash
+pip install -e '.[databricks]'
+export DATABRICKS_HOST=https://<workspace>.cloud.databricks.com DATABRICKS_TOKEN=...   # or DATABRICKS_CONFIG_PROFILE
+python -m fmi_lakehouse.ingest.upload --raw data/raw --create    # --create: make the schema and volume if missing
+python -m fmi_lakehouse.ingest.upload --raw data/raw --dry-run   # list what would be uploaded
+```
+
+- **Incremental.** The volume's own `manifest.csv` records what's already there. A file is uploaded only if that manifest has no row with the same path and SHA-256, so a re-run uploads nothing.
+- **Manifest last.** The manifest is uploaded after every file it lists. If an upload fails part-way, the volume's manifest still describes only files that are there, and the next run uploads the rest.
+- **Local files are checked first.** Each local file is checked against its manifest checksum before upload.
+- **Credentials** come from the environment or a Databricks CLI profile, never from the repo.
+
+The first upload of all 123 files (120 months, the station list and the manifest, 252 MB) took 51 s. A re-run uploaded nothing and took 4 s.
+
 ## Bronze
 
 Bronze turns each raw month into rows of one long Delta table, `fmisid, ts_utc, parameter, value`, plus the source month, file, URL and checksum and the load time. The schema is explicit, and the table is partitioned by `year, month`. Values are kept as FMI sent them, except that `NaN` becomes null. Nothing is deduplicated or filtered at this stage.
@@ -173,6 +191,47 @@ Where the differences come from:
 **Baselines.** On the thesis's test split (2024-06-30 onwards), the thesis data gives a persistence RMSE of 2.645 °C and a linear RMSE of 2.315 °C, matching the plan's 2.64 and 2.31. The rebuilt daily values give 2.651 and 2.337 °C. The test checks both.
 
 **The feature table.** Over the thesis period it has 3,638 Nuuksio rows, against 3,652. The 14 missing rows are the days below the 20-hour coverage limit, or the day before one. Its mean temperature and precipitation are taken as of 18:00 UTC (see the feature table section), so they deliberately differ from the thesis, and a linear model on them scores about 2.45 °C on the same test split.
+
+## Databricks job
+
+The same code runs on Databricks Free Edition as one Lakeflow job with five tasks on serverless compute. It's deployed from the repo with a Databricks Asset Bundle (`databricks.yml`, `resources/`): the package is built as a wheel, and each task runs one of its commands (`fmi-bronze`, `fmi-silver`, `fmi-gold-daily`, `fmi-gold-dq`, `fmi-gold-features`).
+
+```
+bronze → silver ─┬→ gold_daily → gold_features
+                 └→ gold_dq
+```
+
+```bash
+export DATABRICKS_HOST=https://<workspace>.cloud.databricks.com DATABRICKS_TOKEN=...   # or a CLI profile
+databricks bundle deploy                                   # builds the wheel (uv) and deploys the job
+databricks bundle run fmi_pipeline                         # months=changed (default)
+databricks bundle run fmi_pipeline --params months=all     # re-merge every month in silver
+```
+
+- **Tables** are Unity Catalog managed Delta tables in `workspace.fmi_weather` (`bronze`, `silver`, `gold_daily`, `gold_features`, `gold_dq`). The raw files are read from the volume `/Volumes/workspace/fmi_weather/raw` (see "Upload to Databricks"). The catalog, schema and volume are bundle variables.
+- **Incremental runs.**
+  - Bronze skips months whose file is already loaded.
+  - Silver merges only the months whose inputs changed since it last merged them, plus the month after each, because the quality flags look back one month. A month's inputs are its bronze source file and the station list, and their checksums are recorded per month in `silver_sources`.
+  - The gold tables are rebuilt.
+  - So a run after one new month merges about two months in silver, not 120.
+- **Schedule:** monthly, on the 3rd at 06:00 Helsinki time, after the new month has been downloaded and uploaded. The bundle's development target pauses the schedule.
+
+![The full-load run in the Databricks job UI: bronze 15m 45s, silver 20m 21s, then gold_daily, gold_dq and gold_features in 20–24 s each, all succeeded](docs/images/databricks-job-run.png)
+
+**The full load on Free Edition** (2016–2025, from empty tables):
+
+| Task | Time | Rows |
+|---|---|---|
+| bronze | 15.8 min | 201,043,056 |
+| silver | 20.4 min | 16,724,848 station-hours |
+| gold_daily | 0.4 min | 698,842 station-days |
+| gold_dq | 0.4 min | 23,114 station-months |
+| gold_features | 0.3 min | 688,432 rows |
+| **whole job** | **36.9 min** | |
+
+Two months (2025-06 and 2025-07) were loaded by a test run just before, so bronze and silver did 118 months in this run; the counts are the tables' totals. Every count equals the local build's. On serverless, bronze took about 8 s per month, against about 30 s locally.
+
+**Re-runs.** A run with nothing new takes 3.3 min: bronze checks the 120 checksums in 2.2 min, silver finds 0 of 120 months to merge, and the gold tables are rebuilt in under half a minute each. The first run after `silver_sources` was introduced had no checksums recorded yet. It re-checked all 120 months, found no changes in any of them, and recorded them, taking 18.3 min once.
 
 ## Licence
 

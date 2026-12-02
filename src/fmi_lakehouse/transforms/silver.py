@@ -18,6 +18,14 @@ Steps, per month:
    changes nothing, not even files. (A MERGE of the whole month with
    ``whenNotMatchedBySourceDelete`` would rewrite all of the month's files every time.)
 
+Which months: ``--months changed`` (the default) merges only the months whose inputs
+changed since they were last merged, plus the month after each (its flags look back
+into it). A month's inputs are its bronze source file (``source_sha256``) and the station
+list; after each merge, both checksums are recorded in a small table next to silver
+(``<target>_sources``). So a scheduled run after one new month merges two months, not
+all of them, and a run with nothing new merges none. ``--months all`` or a
+``YYYY-MM[:YYYY-MM]`` range merges those months whatever changed.
+
     python -m fmi_lakehouse.transforms.silver --bronze data/delta/bronze \\
         --stations data/raw/stations/network-121.csv --target data/delta/silver
 
@@ -27,6 +35,8 @@ Steps, per month:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 from typing import NamedTuple
 
 from pyspark.sql import Column, DataFrame, SparkSession, Window
@@ -325,6 +335,97 @@ def bronze_months(bronze: DataFrame) -> list[observations.Month]:
     return sorted(observations.Month(r.year, r.month) for r in rows)
 
 
+SOURCES_SCHEMA = StructType(
+    [
+        StructField("year", IntegerType(), nullable=False),
+        StructField("month", IntegerType(), nullable=False),
+        StructField("bronze_sha256", StringType(), nullable=False),
+        StructField("stations_sha256", StringType(), nullable=False),
+        StructField("merged_at", TimestampType(), nullable=False),
+    ]
+)
+
+
+def sources_target(target: str) -> str:
+    """Where the per-month input checksums are kept: ``<target>_sources``."""
+    return f"{target.rstrip('/')}_sources"
+
+
+class Inputs(NamedTuple):
+    bronze_sha256: str  # the month's bronze source checksums, sorted and joined
+    stations_sha256: str
+
+
+def stations_checksum(stations: DataFrame) -> str:
+    """SHA-256 of the station list's rows, independent of their order."""
+    rows = sorted(json.dumps(r.asDict(), sort_keys=True, default=str) for r in stations.collect())
+    return hashlib.sha256("\n".join(rows).encode()).hexdigest()
+
+
+def bronze_checksums(bronze: DataFrame) -> dict[observations.Month, str]:
+    rows = (
+        bronze.groupBy("year", "month")
+        .agg(F.array_join(F.array_sort(F.collect_set("source_sha256")), ",").alias("shas"))
+        .collect()
+    )
+    return {observations.Month(r.year, r.month): r.shas for r in rows}
+
+
+def read_sources(spark: SparkSession, target: str) -> dict[observations.Month, Inputs]:
+    """The recorded inputs per month (empty if nothing was recorded yet)."""
+    from delta.tables import DeltaTable
+
+    sources = sources_target(target)
+    exists = (
+        DeltaTable.isDeltaTable(spark, sources)
+        if _is_path(sources)
+        else spark.catalog.tableExists(sources)
+    )
+    if not exists:
+        return {}
+    return {
+        observations.Month(r.year, r.month): Inputs(r.bronze_sha256, r.stations_sha256)
+        for r in read_table(spark, sources).collect()
+    }
+
+
+def record_sources(
+    spark: SparkSession, target: str, done: dict[observations.Month, Inputs]
+) -> None:
+    """Record the inputs each month in done was merged from."""
+    from delta.tables import DeltaTable
+
+    sources = sources_target(target)
+    builder = DeltaTable.createIfNotExists(spark)
+    builder = builder.location(sources) if _is_path(sources) else builder.tableName(sources)
+    builder.addColumns(SOURCES_SCHEMA).execute()
+    table = (
+        DeltaTable.forPath(spark, sources)
+        if _is_path(sources)
+        else DeltaTable.forName(spark, sources)
+    )
+    updates = spark.createDataFrame(
+        [(m.year, m.month, i.bronze_sha256, i.stations_sha256) for m, i in done.items()],
+        "year int, month int, bronze_sha256 string, stations_sha256 string",
+    ).withColumn("merged_at", F.current_timestamp())
+    (
+        table.alias("t")
+        .merge(updates.alias("s"), "t.year = s.year AND t.month = s.month")
+        .whenMatchedUpdateAll()
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+
+
+def changed_months(
+    current: dict[observations.Month, Inputs], recorded: dict[observations.Month, Inputs]
+) -> list[observations.Month]:
+    """Months whose inputs differ from the recorded ones, and the month after each."""
+    changed = {m for m, inputs in current.items() if recorded.get(m) != inputs}
+    following = {m.next() for m in changed} & current.keys()
+    return sorted(changed | following)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bronze", default="data/delta/bronze", help="Delta path or table")
@@ -332,7 +433,12 @@ def main(argv: list[str] | None = None) -> None:
         "--stations", default="data/raw/stations/network-121.csv", help="station list CSV"
     )
     parser.add_argument("--target", default="data/delta/silver", help="Delta path or table")
-    parser.add_argument("--months", help="YYYY-MM or YYYY-MM:YYYY-MM (default: all in bronze)")
+    parser.add_argument(
+        "--months",
+        default="changed",
+        help="'changed' (default: months whose inputs changed, and the month after each), "
+        "'all', YYYY-MM or YYYY-MM:YYYY-MM",
+    )
     args = parser.parse_args(argv)
 
     from fmi_lakehouse.spark import get_spark
@@ -340,9 +446,19 @@ def main(argv: list[str] | None = None) -> None:
     spark = get_spark("fmi-silver")
     bronze = read_table(spark, args.bronze)
     stations = read_stations(spark, args.stations)
-    months = observations.month_range(args.months) if args.months else bronze_months(bronze)
+    stations_sha = stations_checksum(stations)
+    current = {m: Inputs(sha, stations_sha) for m, sha in bronze_checksums(bronze).items()}
+    if args.months in (None, "", "changed"):
+        months = changed_months(current, read_sources(spark, args.target))
+        print(f"{len(months)} of {len(current)} months to merge", flush=True)
+    elif args.months == "all":
+        months = sorted(current)
+    else:
+        months = observations.month_range(args.months)
     for month in months:
         result = merge_month(spark, bronze, stations, args.target, month)
+        # Recorded after each month, so an interrupted run resumes where it stopped.
+        record_sources(spark, args.target, {month: current[month]})
         print(
             f"{month}: {result.inserted} inserted, {result.updated} updated, "
             f"{result.deleted} deleted",

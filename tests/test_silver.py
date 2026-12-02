@@ -318,3 +318,46 @@ def test_duplicate_stations_fail(spark: SparkSession, target: str) -> None:
     doubled = stations(spark).unionByName(stations(spark).where(f"fmisid = {HARMAJA}"))
     with pytest.raises(ValueError, match=f"duplicate fmisids: \\[{HARMAJA}\\]"):
         silver.merge_month(spark, month_of_data(spark, JUNE), doubled, target, JUNE)
+
+
+def test_changed_months_include_the_month_after() -> None:
+    a, b = silver.Inputs("a", "s"), silver.Inputs("b", "s")
+    may, aug = Month(2025, 5), Month(2025, 8)
+    current = {may: a, JUNE: a, JULY: a, aug: a}
+    assert silver.changed_months(current, {}) == [may, JUNE, JULY, aug]
+    assert silver.changed_months(current, dict(current)) == []
+    # June reloaded: June and July (whose flags look back into June).
+    assert silver.changed_months({**current, JUNE: b}, current) == [JUNE, JULY]
+    # A new station list changes every month.
+    restationed = {m: silver.Inputs("a", "t") for m in current}
+    assert silver.changed_months(restationed, current) == [may, JUNE, JULY, aug]
+    # The last month changed: there is no month after it.
+    assert silver.changed_months({**current, aug: b}, current) == [aug]
+
+
+def test_main_merges_only_changed_months(
+    spark: SparkSession, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bronze_path, target = str(tmp_path / "bronze"), str(tmp_path / "silver")
+    stations_csv = tmp_path / "stations.csv"
+    stations(spark).toPandas().to_csv(stations_csv, index=False)
+    june, july = month_of_data(spark, JUNE), month_of_data(spark, JULY)
+    june.unionByName(july).write.format("delta").partitionBy("year", "month").save(bronze_path)
+    args = ["--bronze", bronze_path, "--stations", str(stations_csv), "--target", target]
+
+    silver.main(args)
+    assert "2 of 2 months to merge" in capsys.readouterr().out
+    silver.main(args)
+    assert "0 of 2 months to merge" in capsys.readouterr().out
+    recorded = silver.read_sources(spark, target)
+    assert set(recorded) == {JUNE, JULY}
+
+    # June reloaded from a new file: June and July are merged again.
+    reloaded = month_of_data(spark, JUNE, temp=12.0).withColumn("source_sha256", F.lit("b" * 64))
+    reloaded.write.format("delta").mode("overwrite").option(
+        "replaceWhere", "year = 2025 AND month = 6"
+    ).save(bronze_path)
+    silver.main(args)
+    out = capsys.readouterr().out
+    assert "2 of 2 months to merge" in out
+    assert "2025-06: 0 inserted, 1 updated, 0 deleted" in out
