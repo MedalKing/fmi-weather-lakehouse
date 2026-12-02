@@ -1,7 +1,8 @@
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 from pyspark.testing import assertSchemaEqual
 
 from fmi_lakehouse.transforms import quality, silver
@@ -43,7 +44,7 @@ def by_month(df: DataFrame) -> dict[tuple[int, int, int], object]:
 
 
 def test_counts_and_flags(spark: SparkSession) -> None:
-    start = datetime(2024, 2, 1)
+    start = datetime(2024, 2, 1, tzinfo=UTC)
     rows = [
         (start + timedelta(hours=h), {"air_temp_avg_c": 1.0, "precip_mm": 0.0}) for h in range(4)
     ]
@@ -59,7 +60,7 @@ def test_counts_and_flags(spark: SparkSession) -> None:
 
 
 def test_silent_months_get_a_row(spark: SparkSession) -> None:
-    rows = [(datetime(2024, 11, 30, 23), {}), (datetime(2025, 2, 1), {})]
+    rows = [(datetime(2024, 11, 30, 23, tzinfo=UTC), {}), (datetime(2025, 2, 1, tzinfo=UTC), {})]
     months = by_month(dq.dq_frame(silver_rows(spark, rows)))
     assert sorted(months) == [
         (STATION, 2024, 11),
@@ -82,8 +83,12 @@ def test_silent_months_get_a_row(spark: SparkSession) -> None:
 
 
 def test_stations_have_their_own_month_ranges(spark: SparkSession) -> None:
-    a = silver_rows(spark, [(datetime(2025, 1, 5), {}), (datetime(2025, 3, 5), {})], station=1)
-    b = silver_rows(spark, [(datetime(2025, 3, 5), {})], station=2)
+    a = silver_rows(
+        spark,
+        [(datetime(2025, 1, 5, tzinfo=UTC), {}), (datetime(2025, 3, 5, tzinfo=UTC), {})],
+        station=1,
+    )
+    b = silver_rows(spark, [(datetime(2025, 3, 5, tzinfo=UTC), {})], station=2)
     months = by_month(dq.dq_frame(a.unionByName(b)))
     assert sorted(months) == [(1, 2025, 1), (1, 2025, 2), (1, 2025, 3), (2, 2025, 3)]
 
@@ -98,9 +103,11 @@ def test_all_flags_has_every_flag_add_flags_produces(spark: SparkSession) -> Non
     bad["present_weather_code"] = 1000
     # Minimums above the means: inconsistent as well as out of range.
     bad.update(air_temp_min_c=2000.0, wind_speed_min_ms=2000.0)
-    hours = [(datetime(2025, 6, 1), bad)]
+    hours = [(datetime(2025, 6, 1, tzinfo=UTC), bad)]
     stuck = {c: 5.0 for c in quality.STUCK_HOURS}
-    hours += [(datetime(2025, 6, 1, 3) + timedelta(hours=h), dict(stuck)) for h in range(12)]
+    hours += [
+        (datetime(2025, 6, 1, 3, tzinfo=UTC) + timedelta(hours=h), dict(stuck)) for h in range(12)
+    ]
     rows = silver_rows(spark, hours).select(*silver.BASE_COLUMNS, "year", "month")
     produced = {f for r in quality.add_flags(rows).collect() for f in r.qc_flags}
     assert produced == set(quality.ALL_FLAGS)
@@ -117,11 +124,24 @@ def test_all_flags_has_every_flag_add_flags_produces(spark: SparkSession) -> Non
 
 def test_build_writes_the_table(spark: SparkSession, tmp_path: Path) -> None:
     source, target = str(tmp_path / "silver"), str(tmp_path / "dq")
-    silver_rows(spark, [(datetime(2025, 1, 5), {}), (datetime(2025, 3, 5), {})]).write.format(
-        "delta"
-    ).save(source)
+    silver_rows(
+        spark, [(datetime(2025, 1, 5, tzinfo=UTC), {}), (datetime(2025, 3, 5, tzinfo=UTC), {})]
+    ).write.format("delta").save(source)
     assert dq.build(spark, source, target) == 3
     assert dq.build(spark, source, target) == 3  # a rebuild replaces, not appends
     detail = spark.sql(f"DESCRIBE DETAIL delta.`{target}`").first()
     assert detail.partitionColumns == ["year"]
-    assertSchemaEqual(dq.read_table(spark, target).schema, dq.DQ_SCHEMA, ignoreNullable=True)
+    assertSchemaEqual(dq.read_table(spark, target).schema, dq.DQ_SCHEMA, ignoreNullable=False)
+
+
+def test_the_latest_station_attributes_are_used(spark: SparkSession) -> None:
+    # Renamed between two monthly silver loads: still one row per month, with the new name.
+    old = silver_rows(spark, [(datetime(2025, 1, 5, tzinfo=UTC), {})]).withColumn(
+        "station_name", F.lit("Old name")
+    )
+    new = silver_rows(spark, [(datetime(2025, 2, 5, tzinfo=UTC), {})])
+    rows = dq.dq_frame(old.unionByName(new)).collect()
+    assert sorted((r.month, r.station_name) for r in rows) == [
+        (1, f"station {STATION}"),
+        (2, f"station {STATION}"),
+    ]

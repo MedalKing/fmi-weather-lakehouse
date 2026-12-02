@@ -35,7 +35,7 @@ from pyspark.sql.types import (
 )
 
 from fmi_lakehouse.transforms import quality
-from fmi_lakehouse.transforms.gold import read_table, write_table
+from fmi_lakehouse.transforms.gold import conform, read_table, station_attributes, write_table
 
 FLAG_COLUMNS = {flag: flag.replace(":", "_") for flag in quality.ALL_FLAGS}
 
@@ -92,7 +92,7 @@ def dq_frame(silver: DataFrame) -> DataFrame:
             (F.col("_index") % 12 + 1).cast("int").alias("month"),
         )
     )
-    stations = silver.select("fmisid", "station_name", "region", "in_station_list").distinct()
+    stations = station_attributes(silver, ["station_name", "region", "in_station_list"])
     first_day = F.make_date("year", "month", F.lit(1))
     out = (
         months.join(counts, ["fmisid", "year", "month"], "left")
@@ -100,14 +100,15 @@ def dq_frame(silver: DataFrame) -> DataFrame:
         .join(F.broadcast(stations), "fmisid", "left")
         .withColumn("hours_expected", F.day(F.last_day(first_day)) * 24)
     )
-    return out.withColumns(
+    out = out.withColumns(
         {
             "coverage_pct": F.round(100 * F.col("hours_present") / F.col("hours_expected"), 1),
             "flagged_pct": F.round(
                 100 * F.col("hours_flagged") / F.nullif("hours_present", F.lit(0)), 2
             ),
         }
-    ).select(*DQ_SCHEMA.fieldNames())
+    )
+    return conform(out, DQ_SCHEMA)
 
 
 def build(spark: SparkSession, silver: str, target: str) -> int:
