@@ -31,6 +31,7 @@ databricks = ["databricks-sdk==0.167.0"]
 dev = [
     "fmi-weather-lakehouse[spark,databricks]",
     "pytest==9.2.0",
+    "pytest-xdist==3.8.0",  # pytest -n <workers>; each worker has its own Spark session
     "ruff==0.17.6",
 ]
 

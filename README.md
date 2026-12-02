@@ -12,7 +12,7 @@ Requirements: Python 3.12–3.14 and Java 17, 21 or 25. The dev container uses P
 python -m venv .venv && . .venv/bin/activate
 pip install -e '.[dev]'
 ruff check . && ruff format --check .
-pytest
+pytest            # or pytest -n 3: three workers, each with its own Spark session
 ```
 
 The first Spark start downloads the Delta Lake JARs from Maven Central.
