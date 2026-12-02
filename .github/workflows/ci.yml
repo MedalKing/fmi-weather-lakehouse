@@ -18,7 +18,7 @@ jobs:
   test:
     name: test (${{ matrix.name }})
     # ci-runner-01 in the homelab: a private repo would use up GitHub-hosted minutes.
-    # One runner per repo, so the two legs run one after the other. Each job starts in a
+    # The repo has two runners there, so both legs run at once. Each job starts in a
     # fresh runner container; setup-python/setup-java install into its tool cache.
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 30
@@ -65,5 +65,13 @@ jobs:
           ruff check .
           ruff format --check .
 
+      # Each pytest worker starts its own Spark, which fetches the Delta JARs through Ivy
+      # if they aren't cached yet. Fetching them once first keeps the workers from racing
+      # on an empty cache.
+      - name: Fetch the Delta JARs
+        run: python -c "from fmi_lakehouse.spark import get_spark; get_spark().stop()"
+
+      # Three workers per job: both jobs run at once on ci-runner-01 (8 vCPU, 12 GB), and
+      # more Spark JVMs than that per job made the suite slower, not faster.
       - name: Test
-        run: pytest
+        run: pytest -n 3

@@ -29,6 +29,7 @@ spark = [
 dev = [
     "fmi-weather-lakehouse[spark]",
     "pytest==9.2.0",
+    "pytest-xdist==3.8.0",  # pytest -n <workers>; each worker has its own Spark session
     "ruff==0.17.6",
 ]
 
