@@ -2,7 +2,8 @@
 
 For every station, every month from its first to its last month in silver has a row,
 including months in which it reported nothing (``hours_present = 0``), so a silent month
-shows up as missing data rather than as no row.
+shows up as missing data rather than as no row. Silences before a station's first month or after its
+last are not counted: nothing in the data says it was expected to report then.
 
 Columns:
 - ``hours_expected``: the hours in the month (UTC, like silver's partitions);
