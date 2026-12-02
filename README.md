@@ -1,12 +1,49 @@
 # fmi-weather-lakehouse
 
-PySpark and Delta Lake pipeline over Finnish Meteorological Institute open weather data, run on Databricks.
+A PySpark and Delta Lake pipeline over ten years (2016–2025) of hourly observations from all of the Finnish Meteorological Institute's automatic weather stations. It builds bronze, silver and gold tables. The same tested code runs locally and as a scheduled Lakeflow job on Databricks Free Edition.
 
-Work in progress. The full README with an architecture diagram and the real numbers comes at the end of the core milestone.
+It grew out of a master's thesis ([MedalKing/interpretability-regularization-weather](https://github.com/MedalKing/interpretability-regularization-weather)) that predicted the next day's highest temperature at one station, Espoo Nuuksio, from daily data. This pipeline rebuilds that daily data from hourly observations for every station, checks the rebuild against the thesis data, and produces the same kind of inputs for all of them.
+
+```mermaid
+flowchart LR
+    fmi["FMI open data<br/>WFS, hourly"] -->|"ingest, 1 request per month<br/>(outside Databricks)"| raw["data/raw<br/>gzipped XML + manifest"]
+    raw -->|"upload, only new or changed files"| vol["Unity Catalog volume<br/>workspace.fmi_weather.raw"]
+    subgraph job["Lakeflow job on serverless (monthly)"]
+        bronze["bronze<br/>long: station, hour, parameter, value"] --> silver["silver<br/>one row per station-hour<br/>+ QC flags"]
+        silver --> daily["gold_daily<br/>FMI's daily values"]
+        daily --> features["gold_features<br/>next-day tmax inputs"]
+        silver --> dq["gold_dq<br/>coverage and flags per month"]
+    end
+    vol --> bronze
+```
+
+## In numbers (2016–2025)
+
+| | |
+|---|---|
+| Stations | 211 (175 of FMI's network 121 of automatic weather stations, plus 36 others that report hourly) |
+| Raw data | 120 monthly files, about 2 GB of XML (252 MB gzipped), downloaded in about 7 hours |
+| bronze | 201,043,056 values (station × hour × parameter, 12 parameters) |
+| silver | 16,724,848 station-hours. 0.97 % have at least one quality flag, and 99.0 % of the expected hours are present |
+| gold | 698,842 station-days, 688,432 feature rows (one per station-day with a next day), 23,114 station-months of data-quality summary |
+| Databricks job | 36.9 min for the full load, 3.3 min for a run with nothing new |
+| Check against the thesis | Nuuksio's rebuilt daily maximum and minimum are identical to the thesis data on 99.9 % of days with all 24 hours, and never more than 0.2 °C off |
+
+**Medium data, on purpose.** This is not big data, and it isn't a production system. About 200 M values fit on one machine, and DuckDB or Polars could handle them too. It's sized so it runs for free. Spark earns its place through the shape of the work:
+- parsing XML into long rows;
+- pivoting long to wide;
+- window functions per station over ten years;
+- incremental `MERGE` into partitioned Delta tables, kept current by a scheduled job.
+
+The same code scales by adding stations, parameters or 10-minute data.
 
 ## Local development
 
-Requirements: Python 3.12–3.14 and Java 17, 21 or 25. The dev container uses Python 3.14 and Java 25. CI runs twice: on Python 3.14 with Java 25, and on Python 3.12 with Java 17, which is what Databricks serverless (environment v6) runs. Alternatively, open the repo in the dev container (`.devcontainer/`), which has both.
+Requirements: Python 3.12–3.14 and Java 17, 21 or 25. Alternatively, open the repo in the dev container (`.devcontainer/`), which has Python 3.14 and Java 25.
+
+CI runs two jobs side by side on a self-hosted runner, each with three pytest workers:
+- Python 3.14 with Java 25, plus the lint;
+- Python 3.12 with Java 17, the versions Databricks serverless runs.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
@@ -20,6 +57,22 @@ The first Spark start downloads the Delta Lake JARs from Maven Central.
 PySpark (with pandas and PyArrow) and delta-spark are in the `spark` extra, which `dev` includes. The base package has no Spark dependency: Databricks provides its own Spark and Delta, and ingest doesn't use Spark.
 
 Pinned versions: PySpark 4.2.0 with delta-spark 4.4.1. PySpark 4.3 exists, but no delta-spark release supports it yet (4.4.x allows PySpark up to 4.2.0). Python 3.15 and Java 27 are not supported by Spark 4.2; a local test on Java 27 fails to start the JVM.
+
+## Quickstart: one month end to end
+
+With the dev install above, this downloads one month (about 3–4 minutes) and builds every table from it locally under `data/`:
+
+```bash
+python -m fmi_lakehouse.ingest.stations
+python -m fmi_lakehouse.ingest.observations 2025-06
+python -m fmi_lakehouse.transforms.bronze          # data/raw -> data/delta/bronze
+python -m fmi_lakehouse.transforms.silver          # -> data/delta/silver
+python -m fmi_lakehouse.transforms.gold.daily      # -> data/delta/gold_daily
+python -m fmi_lakehouse.transforms.gold.features   # -> data/delta/gold_features
+python -m fmi_lakehouse.transforms.gold.dq         # -> data/delta/gold_dq
+```
+
+June 2025 gives 1,701,552 bronze values, 141,796 silver station-hours, 6,245 station-days, 5,412 feature rows and 200 station-months. The transforms take about 2 minutes after the download. Each command also exists as a console script (`fmi-bronze`, `fmi-silver`, …), which is how the Databricks job runs them.
 
 ## Ingest
 
@@ -70,7 +123,7 @@ Silver has one row per station and hour. Each of the 12 parameters gets its own 
 
 ```bash
 python -m fmi_lakehouse.transforms.silver --bronze data/delta/bronze \
-    --stations data/raw/stations/network-121.csv --target data/delta/silver   # all months in bronze
+    --stations data/raw/stations/network-121.csv --target data/delta/silver   # months whose inputs changed
 ```
 
 For each month, silver:
@@ -96,7 +149,7 @@ Silver flags suspect values and keeps them: no row is removed. `hours_since_prev
 | `gap` | More than one hour since the station's previous row |
 | `stuck:<column>` | The same value for 6 or more consecutive hours (12 for humidity). Calm wind and humidity of 95 % or more are exempt |
 
-The gap and stuck checks look back at each station's last hours in the previous month. Load months in order, and if an earlier month is reloaded or arrives late, re-run the month after it. Because the look-back is one month, two cases go unflagged: a station that was silent for a whole calendar month gets no `gap` flag when it returns, and in a stuck run that crosses a month boundary only the later month's hours are flagged. Across 44 months (5.8 M station-hours), 0.9 % of rows have at least one flag.
+The gap and stuck checks look back at each station's last hours in the previous month. Load months in order, and if an earlier month is reloaded or arrives late, re-run the month after it. Because the look-back is one month, two cases go unflagged: a station that was silent for a whole calendar month gets no `gap` flag when it returns, and in a stuck run that crosses a month boundary only the later month's hours are flagged. Across all ten years (16.7 M station-hours), 0.97 % of rows have at least one flag. The most common are stuck humidity (62,548 rows), stuck temperature (51,448), stuck pressure (21,005) and gaps (19,855).
 
 ## Gold: daily values per station
 
