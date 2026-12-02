@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.testing import assertSchemaEqual
 
@@ -69,7 +70,7 @@ def test_scores_both_baselines_on_the_test_split(spark: SparkSession) -> None:
     # Persistence, computed directly on the test rows.
     t = np.array(wave(200, 2, TEST_START))
     assert r.rmse_persistence_c == round(float(np.sqrt(np.mean((t[1:] - t[:-1]) ** 2))), 3)
-    assert r.skill == round(1 - r.rmse_linear_c / r.rmse_persistence_c, 3)
+    assert r.skill == pytest.approx(1 - r.rmse_linear_c / r.rmse_persistence_c, abs=0.001)
 
 
 def test_linear_fits_on_train_only(spark: SparkSession) -> None:
@@ -86,12 +87,15 @@ def test_linear_fits_on_train_only(spark: SparkSession) -> None:
     assert abs(r.rmse_linear_c - expected) < 1e-3
 
 
-def test_perfect_persistence_gives_no_skill(spark: SparkSession) -> None:
+def test_perfect_persistence_gives_null_skill(spark: SparkSession, tmp_path: Path) -> None:
+    # Through Spark and the Delta write: skill is null, not NaN in a NOT NULL column.
+    source, target = str(tmp_path / "features"), str(tmp_path / "baselines")
     train = feature_rows(spark, 1, wave(800, 17), start=TRAIN_START, split="train")
     test = feature_rows(spark, 1, [5.0] * 200, start=TEST_START, split="test")
-    rows = pd.DataFrame(train.unionByName(test).collect(), columns=train.columns)
-    r = baselines.score_station(rows).iloc[0]
-    assert r.rmse_persistence_c == 0.0 and math.isnan(r.skill)
+    train.unionByName(test).write.format("delta").save(source)
+    baselines.build(spark, source, target)
+    r = baselines.read_table(spark, target).first()
+    assert r.rmse_persistence_c == 0.0 and r.skill is None
 
 
 def test_stations_are_fitted_separately(spark: SparkSession) -> None:
@@ -135,3 +139,109 @@ def test_build_writes_the_table(spark: SparkSession, tmp_path: Path) -> None:
     assert metrics["stations"] == 1
     table = baselines.read_table(spark, target)
     assertSchemaEqual(table.schema, baselines.BASELINES_SCHEMA, ignoreNullable=False)
+
+
+def test_precipitation_is_an_input_where_reported(spark: SparkSession) -> None:
+    # The target depends on precipitation: only a model that uses it fits well.
+    def rows(station: int, start: date, split: str, n: int, seed: int) -> pd.DataFrame:
+        df = feature_rows(spark, station, wave(n, seed, start), start=start, split=split)
+        pdf = pd.DataFrame(df.collect(), columns=df.columns)
+        rng = np.random.default_rng(seed)
+        pdf["precip_mm"] = rng.uniform(0, 10, len(pdf))
+        return pdf.assign(tmax_next_c=pdf.tmax_c + 2 * pdf.precip_mm)
+
+    train, test = rows(1, TRAIN_START, "train", 800, 20), rows(1, TEST_START, "test", 200, 21)
+    r = baselines.score_station(pd.concat([train, test])).iloc[0]
+    assert r.uses_precip and r.rmse_linear_c < 0.01
+
+    # Below the 95 % threshold precipitation isn't used, and every test row is kept.
+    sparse = train.copy()
+    sparse.loc[sparse.index[: int(len(sparse) * 0.06)], "precip_mm"] = None
+    test_gaps = test.copy()
+    test_gaps.loc[test_gaps.index[:10], "precip_mm"] = None
+    r = baselines.score_station(pd.concat([sparse, test_gaps])).iloc[0]
+    assert not r.uses_precip and r.test_days == len(test)
+
+
+def test_rows_without_precipitation_are_left_out_of_both_baselines(spark: SparkSession) -> None:
+    train = feature_rows(spark, 1, wave(800, 22), start=TRAIN_START, split="train")
+    test = feature_rows(spark, 1, wave(200, 23, TEST_START), start=TEST_START, split="test")
+    tpd = pd.DataFrame(test.collect(), columns=test.columns)
+    tpd.loc[tpd.index[:30], "precip_mm"] = None
+    rows = pd.concat([pd.DataFrame(train.collect(), columns=train.columns), tpd])
+    r = baselines.score_station(rows).iloc[0]
+    kept = tpd.dropna(subset=["precip_mm"])
+    persistence = np.sqrt(np.mean((kept.tmax_c - kept.tmax_next_c) ** 2))
+    assert r.uses_precip and r.test_days == len(kept)
+    assert r.rmse_persistence_c == pytest.approx(persistence, abs=0.001)
+
+
+def test_validation_rows_are_not_used(spark: SparkSession) -> None:
+    train = feature_rows(spark, 1, wave(800, 24), start=TRAIN_START, split="train")
+    test = feature_rows(spark, 1, wave(200, 25, TEST_START), start=TEST_START, split="test")
+    noise = feature_rows(
+        spark,
+        1,
+        wave(300, 26, date(2023, 1, 1)),
+        start=date(2023, 1, 1),
+        split="validation",
+        next_offset=100,
+    )
+    plain = by_station(baselines.baselines_frame(train.unionByName(test)))[1]
+    with_validation = by_station(
+        baselines.baselines_frame(train.unionByName(test).unionByName(noise))
+    )[1]
+    assert plain == with_validation
+
+
+def test_too_few_test_days_are_not_scored(spark: SparkSession) -> None:
+    train = feature_rows(spark, 1, wave(800, 27), start=TRAIN_START, split="train")
+    test = feature_rows(spark, 1, wave(80, 28, TEST_START), start=TEST_START, split="test")
+    assert baselines.baselines_frame(train.unionByName(test)).count() == 0
+
+
+def test_summary_and_mlflow_logging(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    table = pd.DataFrame(
+        {
+            "fmisid": [852678, 2],
+            "rmse_persistence_c": [2.6, 3.0],
+            "rmse_linear_c": [2.4, 3.1],
+            "skill": [0.077, None],
+        }
+    )
+    m = baselines.summary(table)
+    assert m["stations_linear_better"] == 1.0 and m["nuuksio_rmse_linear_c"] == 2.4
+
+    # No experiment: nothing is logged, and mlflow isn't even imported.
+    monkeypatch.setitem(sys.modules, "mlflow", None)
+    assert baselines.log_to_mlflow(table, None) is None
+
+    # With an experiment: the run is logged, without non-finite metrics.
+    calls: dict[str, object] = {}
+
+    class Run:
+        info = types.SimpleNamespace(run_id="run-1")
+
+        def __enter__(self) -> "Run":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    fake = types.SimpleNamespace(
+        set_experiment=lambda name: calls.setdefault("experiment", name),
+        start_run=lambda run_name: Run(),
+        log_params=lambda params: calls.setdefault("params", params),
+        log_metrics=lambda metrics: calls.setdefault("metrics", metrics),
+        log_artifact=lambda path: calls.setdefault("artifact", Path(path).name),
+    )
+    monkeypatch.setitem(sys.modules, "mlflow", fake)
+    empty = table.iloc[0:0]
+    assert baselines.log_to_mlflow(empty, "/Users/x/exp") == "run-1"
+    assert calls["experiment"] == "/Users/x/exp"
+    assert calls["metrics"] == {"stations": 0.0, "stations_linear_better": 0.0}
+    assert calls["artifact"] == "baselines_per_station.csv"
+    assert calls["params"]["test_start"] == "2024-06-30"

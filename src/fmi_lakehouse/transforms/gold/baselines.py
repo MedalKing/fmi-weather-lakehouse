@@ -18,17 +18,25 @@ FMI daily values, so the linear RMSE is not the thesis's: for Espoo Nuuksio it i
 target's window. Persistence uses only tmax, which matches FMI's, and agrees with the
 thesis (2.65 °C against 2.64 °C).
 
-If MLflow is installed (it is on Databricks), each build is logged as an MLflow run:
-summary metrics, the settings, and the per-station table as a CSV artifact.
+Caveats: a station that reports precipitation in training but loses its gauge later is
+scored only on its test days with precipitation (or not at all, below MIN_TEST_DAYS);
+and a station with only part of a year of test days is scored on those seasons, so its
+RMSE is less comparable with full-year stations.
+
+With ``--mlflow-experiment`` (the Databricks job passes one), each build is also logged
+as an MLflow run: summary metrics, the settings, and the per-station table as a CSV.
 
     python -m fmi_lakehouse.transforms.gold.baselines --features data/delta/gold_features \\
-        --target data/delta/gold_baselines [--mlflow-experiment /Users/<you>/fmi-baselines]
+        --target data/delta/gold_baselines \\
+        [--mlflow-experiment /Users/<you>/fmi-weather-lakehouse-baselines]
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 
 import numpy as np
@@ -66,7 +74,8 @@ BASELINES_SCHEMA = StructType(
         StructField("rmse_persistence_c", DoubleType(), nullable=False),
         StructField("rmse_linear_c", DoubleType(), nullable=False),
         # 1 - rmse_linear / rmse_persistence: the share of persistence's error removed.
-        StructField("skill", DoubleType(), nullable=False),
+        # Null only if persistence is perfect (RMSE 0), e.g. a sensor stuck all test long.
+        StructField("skill", DoubleType()),
     ]
 )
 _INPUT_COLUMNS = [
@@ -82,6 +91,24 @@ _INPUT_COLUMNS = [
 ]
 
 
+# A typed empty result, for stations that aren't scored.
+_EMPTY = pd.DataFrame(
+    {
+        "fmisid": pd.Series(dtype="int32"),
+        "station_name": pd.Series(dtype="object"),
+        "region": pd.Series(dtype="object"),
+        "latitude": pd.Series(dtype="float64"),
+        "longitude": pd.Series(dtype="float64"),
+        "uses_precip": pd.Series(dtype="bool"),
+        "train_days": pd.Series(dtype="int32"),
+        "test_days": pd.Series(dtype="int32"),
+        "rmse_persistence_c": pd.Series(dtype="float64"),
+        "rmse_linear_c": pd.Series(dtype="float64"),
+        "skill": pd.Series(dtype="float64"),
+    }
+)
+
+
 def _rmse(error: np.ndarray) -> float:
     return float(np.sqrt(np.mean(error**2)))
 
@@ -91,10 +118,10 @@ def score_station(rows: pd.DataFrame) -> pd.DataFrame:
     train, test = rows[rows.split == "train"], rows[rows.split == "test"]
     uses_precip = len(train) > 0 and train[PRECIP].notna().mean() >= PRECIP_MIN_SHARE
     inputs = [*THESIS_INPUTS, PRECIP] if uses_precip else THESIS_INPUTS
-    train = train.dropna(subset=inputs)
-    test = test.dropna(subset=inputs)
+    train = train.dropna(subset=[*inputs, TARGET])
+    test = test.dropna(subset=[*inputs, TARGET])
     if len(train) < MIN_TRAIN_DAYS or len(test) < MIN_TEST_DAYS:
-        return pd.DataFrame(columns=BASELINES_SCHEMA.fieldNames())
+        return _EMPTY.copy()
 
     def design(d: pd.DataFrame) -> np.ndarray:
         return np.c_[np.ones(len(d)), d[inputs].to_numpy(dtype=float)]
@@ -117,10 +144,9 @@ def score_station(rows: pd.DataFrame) -> pd.DataFrame:
                 "test_days": len(test),
                 "rmse_persistence_c": round(rmse_persistence, 3),
                 "rmse_linear_c": round(rmse_linear, 3),
-                # NaN only if persistence is perfect, which real data never is.
                 "skill": round(1 - rmse_linear / rmse_persistence, 3)
                 if rmse_persistence > 0
-                else float("nan"),
+                else None,
             }
         ]
     )
@@ -139,7 +165,8 @@ def summary(table: pd.DataFrame, nuuksio: int = 852678) -> dict[str, float]:
         "median_rmse_persistence_c": float(table.rmse_persistence_c.median()),
         "median_rmse_linear_c": float(table.rmse_linear_c.median()),
         "median_skill": float(table.skill.median()),
-        "stations_linear_better": float((table.skill > 0).sum()),
+        # Compared on the RMSEs, not the rounded skill.
+        "stations_linear_better": float((table.rmse_linear_c < table.rmse_persistence_c).sum()),
     }
     row = table[table.fmisid == nuuksio]
     if len(row):
@@ -149,26 +176,33 @@ def summary(table: pd.DataFrame, nuuksio: int = 852678) -> dict[str, float]:
 
 
 def log_to_mlflow(table: pd.DataFrame, experiment: str | None) -> str | None:
-    """Log the build as an MLflow run, if MLflow is installed. Returns the run id."""
+    """Log the build as a run in experiment; nothing without one. Returns the run id.
+
+    Only with an experiment: a job task has no default experiment, and locally a run
+    would land in a stray ./mlruns directory.
+    """
+    if not experiment:
+        return None
     try:
         import mlflow
     except ImportError:
-        print("MLflow not installed: run not logged", flush=True)
+        print(f"MLflow not installed: run not logged to {experiment}", flush=True)
         return None
-    if experiment:
-        mlflow.set_experiment(experiment)
+    mlflow.set_experiment(experiment)
     with mlflow.start_run(run_name="per-station baselines") as run:
         mlflow.log_params(
             {
                 "inputs": ",".join(THESIS_INPUTS),
                 "precip_min_share": PRECIP_MIN_SHARE,
                 "train_end": str(features.TRAIN_END),
-                "test_start": "after " + str(features.VALIDATION_END),
+                "test_start": str(features.VALIDATION_END + timedelta(days=1)),
                 "min_train_days": MIN_TRAIN_DAYS,
                 "min_test_days": MIN_TEST_DAYS,
             }
         )
-        mlflow.log_metrics(summary(table))
+        # MLflow rejects NaN metrics, e.g. medians of an empty table.
+        metrics = {k: v for k, v in summary(table).items() if math.isfinite(v)}
+        mlflow.log_metrics(metrics)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "baselines_per_station.csv"
             table.sort_values("fmisid").to_csv(path, index=False)
