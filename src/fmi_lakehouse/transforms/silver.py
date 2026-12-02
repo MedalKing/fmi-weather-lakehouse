@@ -56,6 +56,7 @@ from pyspark.sql.types import (
 
 from fmi_lakehouse.ingest import observations
 from fmi_lakehouse.transforms import quality
+from fmi_lakehouse.transforms.paths import location
 
 
 class Measure(NamedTuple):
@@ -127,7 +128,7 @@ def _is_path(target: str) -> bool:
 
 def read_table(spark: SparkSession, target: str) -> DataFrame:
     if _is_path(target):
-        return spark.read.format("delta").load(target)
+        return spark.read.format("delta").load(location(target))
     return spark.table(target)
 
 
@@ -224,7 +225,7 @@ def ensure_table(spark: SparkSession, target: str) -> None:
     from delta.tables import DeltaTable
 
     builder = DeltaTable.createIfNotExists(spark)
-    builder = builder.location(target) if _is_path(target) else builder.tableName(target)
+    builder = builder.location(location(target)) if _is_path(target) else builder.tableName(target)
     builder.addColumns(SILVER_SCHEMA).partitionedBy(*PARTITION_COLUMNS).execute()
 
 
@@ -274,7 +275,9 @@ def merge_month(
 
     ensure_table(spark, target)
     table = (
-        DeltaTable.forPath(spark, target) if _is_path(target) else DeltaTable.forName(spark, target)
+        DeltaTable.forPath(spark, location(target))
+        if _is_path(target)
+        else DeltaTable.forName(spark, target)
     )
     previous = _previous(month)
     context = read_table(spark, target).where(
@@ -377,7 +380,7 @@ def read_sources(spark: SparkSession, target: str) -> dict[observations.Month, I
 
     sources = sources_target(target)
     exists = (
-        DeltaTable.isDeltaTable(spark, sources)
+        DeltaTable.isDeltaTable(spark, location(sources))
         if _is_path(sources)
         else spark.catalog.tableExists(sources)
     )
@@ -397,10 +400,12 @@ def record_sources(
 
     sources = sources_target(target)
     builder = DeltaTable.createIfNotExists(spark)
-    builder = builder.location(sources) if _is_path(sources) else builder.tableName(sources)
+    builder = (
+        builder.location(location(sources)) if _is_path(sources) else builder.tableName(sources)
+    )
     builder.addColumns(SOURCES_SCHEMA).execute()
     table = (
-        DeltaTable.forPath(spark, sources)
+        DeltaTable.forPath(spark, location(sources))
         if _is_path(sources)
         else DeltaTable.forName(spark, sources)
     )

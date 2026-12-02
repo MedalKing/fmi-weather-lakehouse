@@ -192,3 +192,13 @@ def test_manifest_months(raw: Path) -> None:
     assert [r.partition for r in bronze.manifest_months(raw, "2025-07")] == ["2025-07"]
     with pytest.raises(ValueError, match="not in the manifest: 2025-08"):
         bronze.manifest_months(raw, "2025-07:2025-08")
+
+
+def test_relative_target_path(
+    spark: SparkSession, raw: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLIs default to relative paths such as data/delta/bronze."""
+    monkeypatch.chdir(tmp_path)
+    row = add_month(raw, "2025-06", FIXTURE.read_bytes())
+    assert bronze.load_month(spark, raw, row, "data/delta/bronze") == ROWS_PER_MONTH
+    assert bronze.read_table(spark, "data/delta/bronze").count() == ROWS_PER_MONTH

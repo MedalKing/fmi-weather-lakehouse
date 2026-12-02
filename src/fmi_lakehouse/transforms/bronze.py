@@ -38,6 +38,7 @@ from pyspark.sql.types import (
 
 from fmi_lakehouse import coverage
 from fmi_lakehouse.ingest import manifest, observations
+from fmi_lakehouse.transforms.paths import location
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -137,13 +138,13 @@ def ensure_table(spark: SparkSession, target: str) -> None:
     from delta.tables import DeltaTable
 
     builder = DeltaTable.createIfNotExists(spark)
-    builder = builder.location(target) if _is_path(target) else builder.tableName(target)
+    builder = builder.location(location(target)) if _is_path(target) else builder.tableName(target)
     builder.addColumns(BRONZE_SCHEMA).partitionedBy(*PARTITION_COLUMNS).execute()
 
 
 def read_table(spark: SparkSession, target: str) -> DataFrame:
     if _is_path(target):
-        return spark.read.format("delta").load(target)
+        return spark.read.format("delta").load(location(target))
     return spark.table(target)
 
 
@@ -224,7 +225,7 @@ def load_month(
         .option("replaceWhere", f"year = {month.year} AND month = {month.month}")
     )
     if _is_path(target):
-        writer.save(target)
+        writer.save(location(target))
     else:
         writer.saveAsTable(target)
     return (
