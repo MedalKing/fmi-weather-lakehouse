@@ -138,6 +138,20 @@ python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily -
 
 The table has 688,432 rows from 207 stations: 473,665 for training, 107,933 for validation and 106,834 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio has 3,638 rows, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps, and #17 compares them.
 
+## Gold: data quality per station and month
+
+`gold_dq` has one row per station and month. Each row gives the hours expected and present, the coverage, the hours with temperature and with precipitation, the hours with any QC flag, and a count for each flag (for example `range_air_temp_avg_c`, `gap`, `stuck_rel_humidity_avg_pct`). Every month from a station's first month in silver to its last has a row, so a month in which the station sent nothing shows as 0 % coverage rather than being absent. Silences before a station's first month or after its last aren't counted, because nothing in the data says the station was expected to report then. The table is rebuilt in full from silver in about 25 s.
+
+```bash
+python -m fmi_lakehouse.transforms.gold.dq --silver data/delta/silver --target data/delta/gold_dq
+```
+
+**2016–2025 in numbers:**
+- 23,114 station-months from 211 stations. Overall they have 99.0 % of their hours, and the 175 network-121 stations that sent data have 99.1 %.
+- 155 stations in network 121 report in all 120 months. 99 station-months are completely silent.
+- **Lowest coverage** (network-121 stations with at least 5 years of data): island and lighthouse stations such as Kokkola Santahaka and Liperi Tuiskavanluoto (both 82.9 %, with 19 silent months).
+- **Most flags** (stations with at least a year of data): fell-top stations such as Muonio Laukukero (8.9 % of hours flagged) and Enontekiö Kilpisjärvi Saana (8.6 %). The median such station has 0.7 % of its hours flagged.
+
 ## Licence
 
 Code: [MIT](LICENSE).
