@@ -156,5 +156,33 @@ def test_build_writes_the_table(spark: SparkSession, tmp_path: Path) -> None:
     source, target = str(tmp_path / "daily"), str(tmp_path / "features")
     day_rows(spark, A, [10.0, 11.0, 12.0]).write.format("delta").save(source)
     assert features.build(spark, source, target) == 2
+    assert features.build(spark, source, target) == 2  # a rebuild replaces, not appends
     table = features.read_table(spark, target)
-    assertSchemaEqual(table.schema, features.FEATURES_SCHEMA, ignoreNullable=True)
+    assertSchemaEqual(table.schema, features.FEATURES_SCHEMA, ignoreNullable=False)
+    detail = spark.sql(f"DESCRIBE DETAIL delta.`{target}`").first()
+    assert detail.partitionColumns == ["year"]
+
+
+def test_poorly_covered_days_inside_windows_count_as_missing(spark: SparkSession) -> None:
+    # Day 2 is in daily but poorly covered: day 3's lag and 3-day mean must not use it.
+    days = [
+        day_rows(spark, A, [10.0, 11.0]),
+        day_rows(spark, A, [None, None, 12.0], tavg_18utc_hours=19, minmax_hours=19),
+        day_rows(spark, A, [None, None, None, 13.0, 14.0]),
+    ]
+    df = days[0].unionByName(days[1]).unionByName(days[2])
+    r = by_key(features.features_frame(df))[(A, START + timedelta(days=3))]
+    assert (r.tmax_lag1_c, r.tavg_lag1_c, r.tavg_mean_3d_c) == (None, None, None)
+    assert r.tmax_lag2_c == 11.0
+
+
+def test_poorly_covered_precipitation_is_null_but_the_row_stays(spark: SparkSession) -> None:
+    df = day_rows(spark, A, [10.0, 11.0], precip_18utc_hours=19)
+    r = by_key(features.features_frame(df))[(A, START)]
+    assert (r.tmax_c, r.precip_mm) == (10.0, None)
+
+
+def test_rolling_values_are_rounded(spark: SparkSession) -> None:
+    temps = [10.0, 10.1, 10.3, 11.0]  # tavg 8.0, 8.1, 8.3: mean 8.1333...
+    r = by_key(features.features_frame(day_rows(spark, A, temps)))[(A, START + timedelta(days=2))]
+    assert r.tavg_mean_3d_c == 8.13

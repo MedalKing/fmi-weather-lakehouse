@@ -16,7 +16,8 @@ them end at 22:00 UTC and at 06:00 UTC on day d + 1, inside the target's window,
 thesis inputs (FMI's daily values) contained part of what they predict. Here they are
 ``tavg_18utc_c`` and ``precip_18utc_mm`` from gold daily, over the same 18-18 UTC window
 as tmin and tmax. The overlap is worth measuring before dropping it: in a linear model
-(fitted on the training split, scored on validation, all stations with precipitation),
+(fitted on the training split, scored on validation; the rows with precipitation in
+both windows, 405,190 in all splits),
 FMI's tavg lowers the RMSE from 3.090 °C (tmin, tmax and day of year) to 2.938 °C, and
 the 18 UTC tavg only to 3.089 °C; for Nuuksio the thesis inputs give 2.459 °C and these
 2.599 °C. The thesis inputs look about 5 % better than they are, so results on this
@@ -41,9 +42,12 @@ by station).
 The lags and windows are a judgment (the plan asks for lags and rolling means but
 doesn't fix them): yesterday's and the day before's tmax, yesterday's tavg, the 3- and
 7-day mean tavg, the 7-day mean tmax and the 7-day precipitation total, each ending on
-day d. They add little in a linear model (validation RMSE 2.973 -> 2.967 °C over all
-stations, 2.602 -> 2.599 °C for Nuuksio; tomorrow's tmax repeating today's gives
-3.108 °C); they are cheap, and a non-linear model may use them better.
+day d. They add little in a linear model on the 18 UTC inputs without precipitation (so
+that stations without a rain gauge count), over the rows that have every lag and window:
+validation RMSE 2.973 -> 2.967 °C over all stations, 2.602 -> 2.599 °C for Nuuksio
+(these rows and inputs differ from the check above, hence the different baselines);
+tomorrow's tmax repeating today's gives 3.108 °C; they are cheap, and a non-linear model
+may use them better.
 
 Split: the thesis split Nuuksio's rows in time order, 70 / 15 / 15 % (2,556 / 547 / 549
 rows of 2016-01-01 ... 2025-12-30, no days missing). Fixed dates give the same split for
