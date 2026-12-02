@@ -27,7 +27,7 @@ flowchart LR
 | silver | 16,724,848 station-hours. 0.97 % have at least one quality flag, and 99.0 % of the expected hours are present |
 | gold | 698,842 station-days, 688,432 feature rows (one per station-day with a next day), 23,114 station-months of data-quality summary |
 | Databricks job | 36.9 min for the full load, 3.3 min for a run with nothing new |
-| Check against the thesis | Nuuksio's rebuilt daily maximum and minimum are identical to the thesis data on 99.9 % of days with all 24 hours, and never more than 0.2 °C off |
+| Check against the thesis | On days with all 24 hours, Nuuksio's rebuilt daily maximum and minimum are identical to the thesis data on 99.9 % of days, and never more than 0.2 °C off |
 
 **Medium data, on purpose.** This is not big data, and it isn't a production system. About 200 M values fit on one machine, and DuckDB or Polars could handle them too. It's sized so it runs for free. Spark earns its place through the shape of the work:
 - parsing XML into long rows;
@@ -35,7 +35,11 @@ flowchart LR
 - window functions per station over ten years;
 - incremental `MERGE` into partitioned Delta tables, kept current by a scheduled job.
 
-The same code scales by adding stations, parameters or 10-minute data.
+More stations need no code changes. Extra parameters or 10-minute data follow the same design, but need code changes:
+- the parameter list;
+- the stored query and request size;
+- the on-the-hour filter;
+- the 24-hour day.
 
 ## Local development
 
@@ -72,7 +76,7 @@ python -m fmi_lakehouse.transforms.gold.features   # -> data/delta/gold_features
 python -m fmi_lakehouse.transforms.gold.dq         # -> data/delta/gold_dq
 ```
 
-June 2025 gives 1,701,552 bronze values, 141,796 silver station-hours, 6,245 station-days, 5,412 feature rows and 200 station-months. The transforms take about 2 minutes after the download. Each command also exists as a console script (`fmi-bronze`, `fmi-silver`, …), which is how the Databricks job runs them.
+June 2025 gives 1,701,552 bronze values, 141,796 silver station-hours, 6,245 station-days, 5,412 feature rows and 200 station-months. The transforms take about 2 minutes after the download. Each transform also has a console script (`fmi-bronze`, `fmi-silver`, …), which is how the Databricks job runs them.
 
 ## Ingest
 
@@ -102,7 +106,7 @@ python -m fmi_lakehouse.ingest.upload --raw data/raw --dry-run   # list what wou
 - **Local files are checked first.** Each local file is checked against its manifest checksum before upload.
 - **Credentials** come from the environment or a Databricks CLI profile, never from the repo.
 
-The first upload of all 123 files (120 months, the station list and the manifest, 252 MB) took 51 s. A re-run uploaded nothing and took 4 s.
+The first upload of all 123 files (120 months, the station list as XML and CSV, and the manifest; 252 MB) took 51 s. A re-run uploaded nothing and took 4 s.
 
 ## Bronze
 
@@ -169,7 +173,7 @@ python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver --targe
 
 - No window reproduces FMI's daily mean exactly (FMI probably computes it from other data), so `tavg_c` uses the closest one.
 - Finnish calendar days, the first choice, differ from FMI by 0.20 / 0.34 / 0.26 °C and 1.06 mm.
-- Against the thesis's Nuuksio data, tmax and tmin are 99.9 % identical.
+- Against the thesis's Nuuksio data, tmax and tmin are 99.9 % identical on days with all 24 hours.
 
 **Faulty values.** An hour with an out-of-range temperature (a `range:` flag) loses all three of its temperatures, because faulty readings come in pairs such as −60.1 / +40.0 where only one value is out of range. FMI's daily data leaves those hours out too. Out-of-range precipitation is also left out. Values flagged `consistency:`, `gap` or `stuck:` are kept: most temperature consistency flags are only 0.1–0.2 °C, and FMI keeps those hours.
 
@@ -193,10 +197,10 @@ python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily -
   - `tmin_c` and `tmax_c` are FMI's values.
   - `tavg_c` and `precip_mm` are taken over the same 18–18 UTC window, not FMI's windows. The thesis used FMI's daily values, whose mean-temperature and precipitation windows extend 4 and 12 hours into the target's window.
   - That overlap made the thesis inputs look better than they are. In a linear check (fit on training, score on validation, using the 405,190 rows with precipitation in both windows), FMI's mean temperature lowers the RMSE from 3.090 to 2.938 °C, but the 18 UTC version only to 3.089 °C. For Nuuksio, the thesis inputs give 2.459 °C and these give 2.599 °C.
-  - Results on this table are therefore not directly comparable with the thesis's. The Nuuksio check (#17) compares the daily values themselves, from `gold_daily`.
+  - Results on this table are therefore not directly comparable with the thesis's. The [Nuuksio check](#nuuksio-check-against-the-thesis) compares the daily values themselves, from `gold_daily`.
 - **Thesis inputs:** `tmin_c`, `tavg_c`, `tmax_c`, `precip_mm`, and the day of the year as `dayofyear_sin` and `dayofyear_cos`, from (day − 1) / 365.25 as in the thesis.
 - **Added inputs:** the highest temperature 1 and 2 days back, the mean temperature 1 day back, the 3- and 7-day mean temperature, the 7-day mean of the daily highs, and the 7-day precipitation total.
-  - The plan asks for lags and rolling means but doesn't say which, so this set is my choice.
+  - Which lags and windows to use is a judgment call; this is a small, conventional set.
   - In a linear check they barely help: RMSE 2.973 → 2.967 °C for all stations, and 2.602 → 2.599 °C for Nuuksio. This check uses the 18 UTC inputs without precipitation, so stations without a rain gauge count, and the rows that have every lag. That's why its baseline differs from the check above. Predicting that tomorrow's high equals today's gives 3.108 °C.
 - **Lags and windows count calendar days, not rows,** and are computed per station. If a day is missing, its lag is null; a 7-day mean needs all 7 days. A gap can't make an older day look like yesterday, and one station's days never leak into another's.
 - **Only well-covered days are used:** each daily value counts only when at least 20 of its 24 hours are valid. Against FMI's daily data, tmax is within 0.1 °C on average from 19 hours up, but off by 0.3 °C at 16–18 hours. A row needs all three temperatures for its own day and the highest temperature for the next day. Precipitation can be null: about 40 % of the rows have none, mostly from stations without a rain gauge.
@@ -207,7 +211,7 @@ python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily -
 
   The split is kept on its merits as well: a split in time is what a real forecast faces, and validation and test each span 18 months, so every season is in both.
 
-The table has 688,432 rows from 207 stations: 473,665 for training, 107,933 for validation and 106,834 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio has 3,638 rows, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps, and #17 compares them.
+The table has 688,432 rows from 207 stations: 473,665 for training, 107,933 for validation and 106,834 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio has 3,638 rows, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps (see the [Nuuksio check](#nuuksio-check-against-the-thesis)).
 
 ## Gold: data quality per station and month
 
@@ -241,7 +245,7 @@ Where the differences come from:
 - **The mean temperature.** FMI's daily mean isn't the mean of the hourly means in any window (see the gold daily section), so it agrees only to about 0.1 °C.
 - **Rounding in precipitation sums.** These differ by 0.1–0.3 mm. The thesis mapped FMI's codes −1 ("none") and 0 ("under 0.1 mm") to 0.0, and the hourly sums give 0.0 on those days as well.
 
-**Baselines.** On the thesis's test split (2024-06-30 onwards), the thesis data gives a persistence RMSE of 2.645 °C and a linear RMSE of 2.315 °C, matching the plan's 2.64 and 2.31. The rebuilt daily values give 2.651 and 2.337 °C. The test checks both.
+**Baselines.** On the thesis's test split (2024-06-30 onwards), the thesis data gives a persistence RMSE of 2.645 °C and a linear RMSE of 2.315 °C, matching the thesis's 2.64 and 2.31. The rebuilt daily values give 2.651 and 2.337 °C. The test checks both.
 
 **The feature table.** Over the thesis period it has 3,638 Nuuksio rows, against 3,652. The 14 missing rows are the days below the 20-hour coverage limit, or the day before one. Its mean temperature and precipitation are taken as of 18:00 UTC (see the feature table section), so they deliberately differ from the thesis, and a linear model on them scores about 2.45 °C on the same test split.
 
@@ -271,7 +275,7 @@ databricks bundle run fmi_pipeline --params months=all     # re-merge every mont
 
 ![The full-load run in the Databricks job UI: bronze 15m 45s, silver 20m 21s, then gold_daily, gold_dq and gold_features in 20–24 s each, all succeeded](docs/images/databricks-job-run.png)
 
-**The full load on Free Edition** (2016–2025, from empty tables):
+**The full load on Free Edition** (2016–2025):
 
 | Task | Time | Rows |
 |---|---|---|

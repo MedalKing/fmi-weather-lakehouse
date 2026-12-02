@@ -38,7 +38,7 @@ from pyspark.sql.types import (
 
 from fmi_lakehouse import coverage
 from fmi_lakehouse.ingest import manifest, observations
-from fmi_lakehouse.transforms.paths import location
+from fmi_lakehouse.transforms.paths import is_path, location
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -129,21 +129,17 @@ def parse_batches(
         yield flush(columns)
 
 
-def _is_path(target: str) -> bool:
-    return "/" in target
-
-
 def ensure_table(spark: SparkSession, target: str) -> None:
     """Create the bronze table with the explicit schema and partitioning if it is missing."""
     from delta.tables import DeltaTable
 
     builder = DeltaTable.createIfNotExists(spark)
-    builder = builder.location(location(target)) if _is_path(target) else builder.tableName(target)
+    builder = builder.location(location(target)) if is_path(target) else builder.tableName(target)
     builder.addColumns(BRONZE_SCHEMA).partitionedBy(*PARTITION_COLUMNS).execute()
 
 
 def read_table(spark: SparkSession, target: str) -> DataFrame:
-    if _is_path(target):
+    if is_path(target):
         return spark.read.format("delta").load(location(target))
     return spark.table(target)
 
@@ -179,7 +175,7 @@ def month_frame(
     # locally, where this works in the default 1 GB.
     parsed = (
         spark.read.format("binaryFile")
-        .load(str(raw_dir / row.path))
+        .load(location(str(raw_dir / row.path)))
         .select(
             "content",
             F.lit(row.sha256).alias("sha256"),
@@ -224,7 +220,7 @@ def load_month(
         # timestamp, so Delta rejects the write if any row falls outside the month.
         .option("replaceWhere", f"year = {month.year} AND month = {month.month}")
     )
-    if _is_path(target):
+    if is_path(target):
         writer.save(location(target))
     else:
         writer.saveAsTable(target)
