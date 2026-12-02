@@ -216,6 +216,8 @@ databricks bundle run fmi_pipeline --params months=all     # re-merge every mont
   - So a run after one new month merges about two months in silver, not 120.
 - **Schedule:** monthly, on the 3rd at 06:00 Helsinki time, after the new month has been downloaded and uploaded. The bundle's development target pauses the schedule.
 
+![The full-load run in the Databricks job UI: bronze 15m 45s, silver 20m 21s, then gold_daily, gold_dq and gold_features in 20–24 s each, all succeeded](docs/images/databricks-job-run.png)
+
 **The full load on Free Edition** (2016–2025, from empty tables):
 
 | Task | Time | Rows |
