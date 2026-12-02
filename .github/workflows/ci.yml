@@ -17,8 +17,11 @@ concurrency:
 jobs:
   test:
     name: test (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # ci-runner-01 in the homelab: a private repo would use up GitHub-hosted minutes.
+    # One runner per repo, so the two legs run one after the other. Each job starts in a
+    # fresh runner container; setup-python/setup-java install into its tool cache.
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
