@@ -1,6 +1,6 @@
 # Test fixtures
 
-Source: Finnish Meteorological Institute, [CC BY 4.0](https://en.ilmatieteenlaitos.fi/open-data-licence).
+Source: Finnish Meteorological Institute, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (FMI's [open data licence](https://en.ilmatieteenlaitos.fi/open-data-licence)).
 
 | File | Origin | Changes |
 |---|---|---|

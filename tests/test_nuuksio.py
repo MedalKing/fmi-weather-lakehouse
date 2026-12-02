@@ -7,9 +7,12 @@ silver rows and the thesis file (see tests/fixtures/README.md).
 
 Tolerances come from the differences actually found, written down in the README:
 - On days with all 24 hours, tmax and tmin are 99.9 % identical and never more than
-  0.2 °C off (FMI's daily extremes come from finer data than the hourly extremes).
-- Larger differences (up to 11.7 °C) happen only on days with missing hours: FMI's daily
-  values are computed from data that the hourly download doesn't have.
+  0.2 °C off.
+- Larger differences (up to 11.7 °C) happen only on days with missing hours, where
+  FMI's daily values reflect data that the hourly download doesn't have.
+- On a few days FMI's daily value can't come from the hourly values at all (a daily
+  maximum below the hourly maximum, a daily minimum above the hourly minimum), so FMI's
+  daily product also differs by its own checks or later corrections.
 - tavg can't be matched exactly in any window (mean difference 0.10 °C), and
   precipitation sums differ by 0.1-0.3 mm in rounding.
 """
@@ -25,28 +28,43 @@ import pandas as pd
 import pytest
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
+from pyspark.sql.types import DoubleType, StringType, StructField, StructType
 
 from fmi_lakehouse.transforms.gold import daily, features
 
 FIXTURES = Path(__file__).parent / "fixtures"
 NUUKSIO = 852678
-# The one thesis day without any temperature in the hourly data (8 hours, no values).
-MISSING_DAYS = {date(2020, 9, 24)}
 HOURLY_COLUMNS = ["air_temp_max_c", "air_temp_min_c", "air_temp_avg_c", "precip_mm"]
+HOURLY_SCHEMA = StructType(
+    [
+        StructField("ts_utc", StringType()),
+        *(StructField(c, DoubleType()) for c in HOURLY_COLUMNS),
+        StructField("qc_flags", StringType()),
+    ]
+)
+# Thesis days on which gold daily has no value, per column: the hourly data has no valid
+# hour in that value's window (2020-09-24 has 8 hours without any values).
+MISSING = {
+    "tmax_c": {date(2020, 9, 24)},
+    "tmin_c": {date(2020, 9, 24)},
+    "tavg_c": {date(2020, 9, 24), date(2024, 5, 15)},
+    "precip_mm": {date(2020, 9, 24), date(2023, 5, 13), date(2023, 5, 14), date(2024, 5, 15)},
+}
+FIRST, LAST = date(2016, 1, 1), date(2025, 12, 31)
 
 
 def hourly(spark: SparkSession) -> DataFrame:
     """Nuuksio's hourly fixture as silver rows (the columns gold daily reads)."""
-    with gzip.open(FIXTURES / "nuuksio_hourly.csv.gz", "rt") as f:
-        csv = pd.read_csv(f, dtype={"qc_flags": "string"})
-    csv["qc_flags"] = csv.qc_flags.fillna("")
-    raw = spark.createDataFrame(csv.astype(object).where(csv.notna(), None))
+    raw = spark.read.csv(str(FIXTURES / "nuuksio_hourly.csv.gz"), header=True, schema=HOURLY_SCHEMA)
+    no_flags = F.array().cast("array<string>")
     return raw.select(
         F.lit(NUUKSIO).cast("int").alias("fmisid"),
         # Parsed with its "Z" offset, so the session time zone doesn't matter.
         F.to_timestamp("ts_utc", "yyyy-MM-dd'T'HH:mmXXX").alias("ts_utc"),
-        *(F.col(c).cast("double").alias(c) for c in HOURLY_COLUMNS),
-        F.filter(F.split("qc_flags", ";"), lambda flag: flag != "").alias("qc_flags"),
+        *HOURLY_COLUMNS,
+        F.coalesce(F.filter(F.split("qc_flags", ";"), lambda flag: flag != ""), no_flags).alias(
+            "qc_flags"
+        ),
         F.lit("Espoo Nuuksio").alias("station_name"),
         F.lit(60.291281).alias("latitude"),
         F.lit(24.567815).alias("longitude"),
@@ -56,9 +74,13 @@ def hourly(spark: SparkSession) -> DataFrame:
 
 
 @pytest.fixture(scope="module")
-def ours(spark: SparkSession) -> pd.DataFrame:
-    days = daily.daily_frame(hourly(spark)).toPandas()
-    return days.set_index("date")
+def daily_df(spark: SparkSession) -> DataFrame:
+    return daily.daily_frame(hourly(spark)).cache()
+
+
+@pytest.fixture(scope="module")
+def ours(daily_df: DataFrame) -> pd.DataFrame:
+    return daily_df.toPandas().set_index("date")
 
 
 @pytest.fixture(scope="module")
@@ -75,15 +97,25 @@ def joined(ours: pd.DataFrame, thesis: pd.DataFrame) -> pd.DataFrame:
 
 
 def test_every_thesis_day_is_there(joined: pd.DataFrame, thesis: pd.DataFrame) -> None:
-    assert len(thesis) == 3653  # 2016-01-01 ... 2025-12-31
-    assert set(joined.index[joined.tmax_c.isna()]) == MISSING_DAYS
+    assert len(thesis) == 3653
+    assert (thesis.index.min(), thesis.index.max()) == (FIRST, LAST)
+    assert thesis[["tmax", "tmin", "tavg", "prcp"]].notna().all().all()
+    assert joined.hours_present.notna().all()  # gold daily has a row for every day
+    for column, days in MISSING.items():
+        assert set(joined.index[joined[column].isna()]) == days, column
+
+
+def _full_day_diff(joined: pd.DataFrame, ours: str, theirs: str, hours: str) -> pd.Series:
+    full = joined[joined[hours] == 24]
+    diff = (full[ours] - full[theirs]).abs()
+    assert diff.notna().all()  # a full day always has a value
+    return diff
 
 
 @pytest.mark.parametrize(("ours_col", "thesis_col"), [("tmax_c", "tmax"), ("tmin_c", "tmin")])
 def test_extremes_match_on_full_days(joined: pd.DataFrame, ours_col: str, thesis_col: str) -> None:
-    full = joined[joined.minmax_hours == 24]
-    diff = (full[ours_col] - full[thesis_col]).abs()
-    assert len(full) >= 3600
+    diff = _full_day_diff(joined, ours_col, thesis_col, "minmax_hours")
+    assert len(diff) >= 3600
     assert diff.max() <= 0.2 + 1e-9
     assert (diff < 0.05).mean() >= 0.995
 
@@ -93,22 +125,23 @@ def test_larger_differences_are_on_days_with_missing_hours(
     joined: pd.DataFrame, ours_col: str, thesis_col: str
 ) -> None:
     both = joined.dropna(subset=[ours_col, thesis_col])
+    assert len(both) == len(joined) - len(MISSING[ours_col])
     diff = (both[ours_col] - both[thesis_col]).abs()
     assert (diff < 0.05).mean() >= 0.99
     assert (both.minmax_hours[diff > 0.2 + 1e-9] < 24).all()
 
 
 def test_tavg_is_close(joined: pd.DataFrame) -> None:
-    full = joined[joined.tavg_hours == 24]
-    diff = (full.tavg_c - full.tavg).abs()
+    diff = _full_day_diff(joined, "tavg_c", "tavg", "tavg_hours")
+    assert len(diff) >= 3600
     assert diff.mean() <= 0.12
     assert diff.max() <= 0.8
 
 
 def test_precipitation_is_close(joined: pd.DataFrame) -> None:
     # The thesis mapped FMI's codes -1 and 0 to 0.0; gold daily sums the hourly amounts.
-    full = joined[joined.precip_hours == 24]
-    diff = (full.precip_mm - full.prcp).abs()
+    diff = _full_day_diff(joined, "precip_mm", "prcp", "precip_hours")
+    assert len(diff) >= 3400
     assert diff.max() <= 0.3 + 1e-9
     assert diff.mean() <= 0.05
     assert (diff < 0.05).mean() >= 0.75
@@ -116,13 +149,14 @@ def test_precipitation_is_close(joined: pd.DataFrame) -> None:
 
 def _test_split_scores(days: pd.DataFrame) -> tuple[float, float]:
     """Persistence and linear (thesis inputs) RMSE on the thesis's test split."""
-    df = days.reindex(pd.date_range("2016-01-01", "2025-12-31").date).copy()
-    df["tmax_next"] = df.tmax.shift(-1)
+    df = days.reindex(pd.date_range(FIRST, LAST).date).copy()
+    df["tmax_next"] = df.tmax.shift(-1)  # on the full calendar: gaps stay gaps
     cols = ["tmin", "tavg", "tmax", "prcp", "dayofyear_sin", "dayofyear_cos"]
     df = df.dropna(subset=[*cols, "tmax_next"])
     index = np.array(df.index)
     train = df[index <= features.TRAIN_END]
     test = df[index > features.VALIDATION_END]
+    assert len(train) >= 2540 and len(test) >= 545
 
     def design(d: pd.DataFrame) -> np.ndarray:
         return np.c_[np.ones(len(d)), d[cols].to_numpy()]
@@ -146,14 +180,26 @@ def test_baselines_match_the_thesis(ours: pd.DataFrame, thesis: pd.DataFrame) ->
     assert linear == pytest.approx(thesis_scores[1], abs=0.03)
 
 
-def test_feature_rows(spark: SparkSession, thesis: pd.DataFrame) -> None:
-    rows = features.features_frame(daily.daily_frame(hourly(spark))).toPandas()
-    rows = rows[rows.date <= date(2025, 12, 30)].set_index("date")
-    # 3,652 thesis rows (every day with a next day), less the days below 20 hours.
+def test_feature_rows(daily_df: DataFrame, ours: pd.DataFrame, thesis: pd.DataFrame) -> None:
+    rows = features.features_frame(daily_df).toPandas().set_index("date")
+    # 3,652 thesis days with a next day, less the days below 20 hours (or before one).
+    # 2016-01-01 has 19 hours (the data starts at 00:00 UTC, inside its 18-18 window), and
+    # 2025-12-31 has no row: its next day, 2026-01-01, is only partly in the data.
+    assert (rows.index.min(), rows.index.max()) == (date(2016, 1, 2), date(2025, 12, 30))
     assert len(rows) == 3638
     assert rows.split.value_counts().to_dict() == {"train": 2545, "validation": 544, "test": 549}
+
     j = rows.join(thesis[["dayofyear_sin", "dayofyear_cos"]], rsuffix="_thesis")
     assert np.allclose(j.dayofyear_sin, j.dayofyear_sin_thesis)
     assert np.allclose(j.dayofyear_cos, j.dayofyear_cos_thesis)
-    target = thesis.tmax.shift(-1).reindex(rows.index)
-    assert ((rows.tmax_next_c - target).abs() < 0.05).mean() >= 0.99
+
+    calendar = pd.date_range(FIRST, LAST).date
+    target = thesis.tmax.reindex(calendar).shift(-1).reindex(rows.index)
+    assert target.notna().all()
+    diff = (rows.tmax_next_c - target).abs()
+    # The same rule as for the daily values: within 0.2 °C when the next day has all
+    # 24 hours; larger differences only when it doesn't.
+    next_hours = ours.minmax_hours.reindex(calendar).shift(-1).reindex(rows.index)
+    assert diff[next_hours == 24].max() <= 0.2 + 1e-9
+    assert (next_hours[diff > 0.2 + 1e-9] < 24).all()
+    assert (diff < 0.05).mean() >= 0.99
