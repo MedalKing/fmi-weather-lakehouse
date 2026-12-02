@@ -74,8 +74,13 @@ def _locked(manifest: Path) -> Iterator[None]:
 def read(manifest: Path) -> list[ManifestRow]:
     if not manifest.exists():
         return []
-    with manifest.open(newline="", encoding="utf-8") as fh:
-        return [ManifestRow(**{**row, "rows": int(row["rows"])}) for row in csv.DictReader(fh)]
+    return parse(manifest.read_text(encoding="utf-8"))
+
+
+def parse(text: str) -> list[ManifestRow]:
+    """Rows of a manifest's CSV text."""
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    return [ManifestRow(**{**row, "rows": int(row["rows"])}) for row in reader]
 
 
 def upsert(manifest: Path, new: ManifestRow) -> None:

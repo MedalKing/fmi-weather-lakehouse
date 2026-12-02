@@ -33,6 +33,24 @@ python -m fmi_lakehouse.ingest.observations 2016-01:2025-12    # a range; comple
 
 Each month is one request (the hourly query allows at most 744 hours) and is stored as gzipped raw XML (`multipointcoverage`). A month takes about 3–4 minutes to download and is about 17 MB of XML, or 2.2 MB gzipped. Pass `--force` to download complete months again.
 
+## Upload to Databricks
+
+Ingest runs outside Databricks. The raw files and the manifest are then uploaded to a Unity Catalog volume, `/Volumes/workspace/fmi_weather/raw`, keeping the same layout as `data/raw/`, so the job on Databricks can read them.
+
+```bash
+pip install -e '.[databricks]'
+export DATABRICKS_HOST=https://<workspace>.cloud.databricks.com DATABRICKS_TOKEN=...   # or DATABRICKS_CONFIG_PROFILE
+python -m fmi_lakehouse.ingest.upload --raw data/raw --create    # --create: make the schema and volume if missing
+python -m fmi_lakehouse.ingest.upload --raw data/raw --dry-run   # list what would be uploaded
+```
+
+- **Incremental.** The volume's own `manifest.csv` records what's already there. A file is uploaded only if that manifest has no row with the same path and SHA-256, so a re-run uploads nothing.
+- **Manifest last.** The manifest is uploaded after every file it lists. If an upload fails part-way, the volume's manifest still describes only files that are there, and the next run uploads the rest.
+- **Local files are checked first.** Each local file is checked against its manifest checksum before upload.
+- **Credentials** come from the environment or a Databricks CLI profile, never from the repo.
+
+The first upload of all 123 files (120 months, the station list and the manifest, 252 MB) took 51 s. A re-run uploaded nothing and took 4 s.
+
 ## Bronze
 
 Bronze turns each raw month into rows of one long Delta table, `fmisid, ts_utc, parameter, value`, plus the source month, file, URL and checksum and the load time. The schema is explicit, and the table is partitioned by `year, month`. Values are kept as FMI sent them, except that `NaN` becomes null. Nothing is deduplicated or filtered at this stage.

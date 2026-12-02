@@ -26,8 +26,10 @@ spark = [
     # pin once the PySpark we use includes it.
     "pandas>=2.2,<3",
 ]
+# Uploading raw files to a Unity Catalog volume (fmi_lakehouse.ingest.upload).
+databricks = ["databricks-sdk==0.167.0"]
 dev = [
-    "fmi-weather-lakehouse[spark]",
+    "fmi-weather-lakehouse[spark,databricks]",
     "pytest==9.2.0",
     "ruff==0.17.6",
 ]
