@@ -30,11 +30,12 @@ Precipitation codes: FMI's daily data uses -1 for "no precipitation" and 0 for "
 0.1 mm"; the thesis mapped both to 0.0. The hourly data has no such codes (an amount or
 0.0), except for one -1 in ten years, which the same rule maps to 0.0.
 
-Coverage: ``minmax_hours``, ``tavg_hours`` and ``precip_hours`` count the valid hours
+Coverage: ``minmax_hours`` (hours with both a maximum and a minimum), ``tavg_hours``,
+``precip_hours``, ``tavg_18utc_hours`` and ``precip_18utc_hours`` count the valid hours
 behind each value (out of 24). Values are computed even from a few hours; users filter
 on the counts (the feature table does). ``hours_present`` and ``coverage_pct`` count the
-station's hours in the tavg window. A station has a row for every day on which any of
-the windows has at least one hour.
+station's hours in the tavg window. A station has a row for every day on which it
+reported an hour in the tavg window or any window has a value.
 
 Values as of 18:00 UTC: FMI's windows for tavg (to 22:00 UTC) and precipitation (to
 06:00 UTC the next day) end after the next day's tmax window starts (18:00 UTC), so as
@@ -51,6 +52,8 @@ split), FMI's tavg improves next-day tmax predictions from tmin and tmax alone (
 from __future__ import annotations
 
 import argparse
+from functools import reduce
+from operator import or_
 
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
@@ -64,7 +67,7 @@ from pyspark.sql.types import (
     StructType,
 )
 
-from fmi_lakehouse.transforms.gold import read_table, write_table
+from fmi_lakehouse.transforms.gold import conform, read_table, station_attributes, write_table
 
 HOURS_PER_DAY = 24
 NO_PRECIPITATION = -1.0  # FMI's code for "no precipitation" (thesis: mapped to 0.0)
@@ -140,14 +143,25 @@ def _precip() -> Column:
 
 
 def _by_window(
-    silver: DataFrame, shift: int, values: dict[str, Column], aggs: list[Column]
+    silver: DataFrame,
+    shift: int,
+    values: dict[str, Column],
+    aggs: list[Column],
+    *,
+    only_values: bool = True,
 ) -> DataFrame:
-    """values per hour, keyed by the window's date, aggregated with aggs."""
+    """values per hour, keyed by the window's date, aggregated with aggs.
+
+    With only_values, hours where all values are null are dropped first, so a window
+    with nothing to aggregate doesn't create an empty day.
+    """
     keyed = silver.select(
         "fmisid",
         window_date(F.col("ts_utc"), shift).alias("date"),
         *(v.alias(k) for k, v in values.items()),
     )
+    if only_values:
+        keyed = keyed.where(reduce(or_, (F.col(k).isNotNull() for k in values)))
     return keyed.groupBy("fmisid", "date").agg(*aggs)
 
 
@@ -164,7 +178,10 @@ def daily_frame(silver: DataFrame) -> DataFrame:
         [
             F.max("tmax").alias("tmax_c"),
             F.min("tmin").alias("tmin_c"),
-            F.count("tmax").alias("minmax_hours"),
+            # Hours with both: tmax and tmin come from separate hourly parameters.
+            F.count(F.when(F.col("tmax").isNotNull() & F.col("tmin").isNotNull(), 1)).alias(
+                "minmax_hours"
+            ),
             F.round(F.avg("tavg"), 2).alias("tavg_18utc_c"),
             F.count("tavg").alias("tavg_18utc_hours"),
             F.round(F.sum("precip"), 1).alias("precip_18utc_mm"),
@@ -181,6 +198,8 @@ def daily_frame(silver: DataFrame) -> DataFrame:
             F.count("tavg").alias("tavg_hours"),
             F.count("*").alias("hours_present"),
         ],
+        # Every hour the station reported counts as present, with or without a value.
+        only_values=False,
     )
     precip = _by_window(
         silver,
@@ -194,17 +213,14 @@ def daily_frame(silver: DataFrame) -> DataFrame:
     keys = ["fmisid", "date"]
     days = minmax.join(tavg, keys, "full_outer").join(precip, keys, "full_outer")
     days = days.fillna(0, subset=COUNT_COLUMNS)
-    # Station attributes are joined after aggregating, not aggregated with max(): string
-    # aggregates make Spark fall back to a sort-based aggregation, which ran out of memory
-    # on the full dataset with the default 1 GB heap.
-    stations = silver.select("fmisid", *STATION_COLUMNS).distinct()
-    days = days.join(F.broadcast(stations), "fmisid", "left")
-    return days.withColumns(
+    days = days.join(F.broadcast(station_attributes(silver, STATION_COLUMNS)), "fmisid", "left")
+    days = days.withColumns(
         {
             "coverage_pct": F.round(100 * F.col("hours_present") / HOURS_PER_DAY, 1),
             "year": F.year("date"),
         }
-    ).select(*DAILY_SCHEMA.fieldNames())
+    )
+    return conform(days, DAILY_SCHEMA)
 
 
 def build(spark: SparkSession, silver: str, target: str) -> int:
