@@ -2,7 +2,9 @@ resources:
   jobs:
     fmi_pipeline:
       name: fmi-weather-lakehouse pipeline
-      description: Raw FMI files in a UC volume -> bronze -> silver -> gold, on serverless.
+      description: >-
+        Fetches the new months from FMI into a UC volume, then bronze -> silver -> gold,
+        on serverless.
 
       parameters:
         - name: months
@@ -11,8 +13,9 @@ resources:
           # silver; YYYY-MM or YYYY-MM:YYYY-MM limits both to those months.
           default: changed
 
-      # New months are downloaded and uploaded once a month (fmi-upload). Bronze skips
-      # months already loaded, silver merges only changes, and gold is rebuilt.
+      # On the 3rd of each month: the ingest task fetches last month from FMI, bronze loads
+      # only new files, silver merges only changed months, and gold is rebuilt. Paused in
+      # the dev target (development mode); live in prod.
       schedule:
         quartz_cron_expression: "0 0 6 3 * ?"
         timezone_id: Europe/Helsinki
@@ -25,9 +28,29 @@ resources:
             environment_version: "4"
             dependencies:
               - ../dist/*.whl
+        # The ingest task alone gets the Databricks SDK (for the Files API upload): in the
+        # shared environment it pulled a newer protobuf, which broke the preinstalled
+        # MLflow that the baselines task uses.
+        - environment_key: ingest
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ../dist/*.whl
+              - databricks-sdk==0.167.0
 
       tasks:
+        - task_key: ingest
+          environment_key: ingest
+          python_wheel_task:
+            package_name: fmi_weather_lakehouse
+            entry_point: fmi-ingest-monthly
+            parameters:
+              - --volume
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}
+
         - task_key: bronze
+          depends_on:
+            - task_key: ingest
           environment_key: default
           python_wheel_task:
             package_name: fmi_weather_lakehouse

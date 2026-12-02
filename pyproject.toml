@@ -45,6 +45,7 @@ fmi-gold-features = "fmi_lakehouse.transforms.gold.features:main"
 fmi-gold-dq = "fmi_lakehouse.transforms.gold.dq:main"
 fmi-gold-baselines = "fmi_lakehouse.transforms.gold.baselines:main"
 fmi-upload = "fmi_lakehouse.ingest.upload:main"
+fmi-ingest-monthly = "fmi_lakehouse.ingest.monthly:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fmi_lakehouse"]

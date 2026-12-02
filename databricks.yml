@@ -38,3 +38,8 @@ targets:
     # Development mode: the job is named "[dev <user>] ..." and its schedule is paused.
     mode: development
     default: true
+  prod:
+    # The deployed, scheduled job: databricks bundle deploy -t prod.
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

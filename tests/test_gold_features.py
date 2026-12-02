@@ -136,10 +136,12 @@ def test_split_matches_the_thesis(spark: SparkSession) -> None:
         date(2022, 12, 31),
         date(2024, 6, 29),
         date(2024, 6, 30),
+        date(2025, 12, 30),
+        date(2025, 12, 31),  # after the thesis period: added by the monthly job
     ]
     df = spark.createDataFrame([(d,) for d in edges], "date date")
     splits = [r.split for r in df.select(features.split_of(df.date).alias("split")).collect()]
-    assert splits == ["train", "validation", "validation", "test"]
+    assert splits == ["train", "validation", "validation", "test", "test", "recent"]
 
     # The thesis's Nuuksio row counts: every day of 2016-01-01 ... 2025-12-30.
     first, last = date(2016, 1, 1), date(2025, 12, 30)

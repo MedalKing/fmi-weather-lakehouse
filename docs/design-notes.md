@@ -16,7 +16,7 @@ Each month is one request (the hourly query allows at most 744 hours) and is sto
 
 ## Upload to Databricks
 
-Ingest runs outside Databricks. The raw files and the manifest are then uploaded to a Unity Catalog volume, `/Volumes/workspace/fmi_weather/raw`, keeping the same layout as `data/raw/`, so the job on Databricks can read them.
+The ten years of history were downloaded locally, and the raw files and the manifest then uploaded to a Unity Catalog volume, `/Volumes/workspace/fmi_weather/raw`, keeping the same layout as `data/raw/`, so the job on Databricks can read them. From then on the job's own `ingest` task adds each new month the same way (see [Databricks job](#databricks-job)); a new station list is still uploaded from here.
 
 ```bash
 pip install -e '.[databricks]'
@@ -131,9 +131,9 @@ python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily -
 - **Split:** the thesis split its rows in time order, 70 / 15 / 15 %. For 2016-01-01 to 2025-12-30 that gives fixed dates, which every station uses:
   - train: up to 2022-12-30;
   - validation: 2022-12-31 to 2024-06-29;
-  - test: from 2024-06-30.
+  - test: 2024-06-30 to 2025-12-30.
 
-  The split is kept on its merits as well: a split in time is what a real forecast faces, and validation and test each span 18 months, so every season is in both.
+  The split is kept on its merits as well: a split in time is what a real forecast faces, and validation and test each span 18 months, so every season is in both. Days after 2025-12-30, which the monthly job keeps adding, are in a fourth split, `recent`, so the test set and the results on it don't change as data arrives.
 
 The table has 688,432 rows from 207 stations: 473,665 for training, 107,933 for validation and 106,834 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio has 3,638 rows, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps (see the [Nuuksio check](#nuuksio-check-against-the-thesis)).
 
@@ -153,7 +153,7 @@ python -m fmi_lakehouse.transforms.gold.dq --silver data/delta/silver --target d
 
 ## Gold: per-station baselines
 
-`gold_baselines` scores two simple predictions of the next day's highest temperature at each station on the test split (from 2024-06-30), running the thesis's baselines across every station:
+`gold_baselines` scores two simple predictions of the next day's highest temperature at each station on the test split (2024-06-30 to 2025-12-30), running the thesis's baselines across every station:
 - **Persistence:** tomorrow's high equals today's.
 - **Linear regression** (ordinary least squares) on the thesis inputs from `gold_features`: lowest, mean and highest temperature, and the day of the year. It's fitted per station on the training split only.
   - Precipitation is added for stations that report it on at least 95 % of their training days (103 of 196).
@@ -203,18 +203,30 @@ Where the differences come from:
 
 ## Databricks job
 
-The same code runs on Databricks Free Edition as one Lakeflow job with six tasks on serverless compute. It's deployed from the repo with a Databricks Asset Bundle (`databricks.yml`, `resources/`): the package is built as a wheel, and each task runs one of its commands (`fmi-bronze`, `fmi-silver`, `fmi-gold-daily`, `fmi-gold-dq`, `fmi-gold-features`, `fmi-gold-baselines`).
+**Self-updating.** The job's first task, `ingest` (`python -m fmi_lakehouse.ingest.monthly`), runs on Databricks, where FMI's service is reachable.
+- **What it fetches:** every complete month that the volume's manifest doesn't list yet, normally just last month.
+- **How it uploads:** with the same incremental upload as the local path, manifest last, each month as soon as it's downloaded, so a catch-up that fails part way keeps the months it finished.
+- **What it checks:** a month counts only once FMI has data up to its last hour (every month of 2016–2025 does). Otherwise the run fails before uploading anything, and the next run tries again, rather than keeping a month FMI is still filling in.
+- **Why it reads the manifest:** the job's local disk starts empty on every run, so the volume's manifest, not local files, decides what's missing.
+- **What it leaves alone:** the station list isn't refreshed automatically. A new list changes every month's silver input and would re-merge all of them, so it's a deliberate step (`ingest.stations`, then the upload).
+- **Targets:** the `prod` target deploys the job with its schedule live. The `dev` target is in development mode, with the schedule paused.
+- **First run (2026-12-02):** it caught up on 11 months (2026-01 to 2026-11).
+  - ingest downloaded them in 38.7 min; bronze loaded only those 11 files; silver merged 11 of 131 months.
+  - The next run found nothing new and took 4.6 min, and the baselines were unchanged, as intended.
+  - The ingest task has its own environment with the Databricks SDK. In the shared environment, the SDK pulled in a newer protobuf, which broke the preinstalled MLflow that the baselines task uses.
+
+The same code runs on Databricks Free Edition as one Lakeflow job with seven tasks on serverless compute. It's deployed from the repo with a Databricks Asset Bundle (`databricks.yml`, `resources/`): the package is built as a wheel, and each task runs one of its commands (`fmi-ingest-monthly`, `fmi-bronze`, `fmi-silver`, `fmi-gold-daily`, `fmi-gold-dq`, `fmi-gold-features`, `fmi-gold-baselines`).
 
 ```
-bronze → silver ─┬→ gold_daily → gold_features → gold_baselines
-                 └→ gold_dq
+ingest → bronze → silver ─┬→ gold_daily → gold_features → gold_baselines
+                          └→ gold_dq
 ```
 
 ```bash
 export DATABRICKS_HOST=https://<workspace>.cloud.databricks.com DATABRICKS_TOKEN=...   # or a CLI profile
-databricks bundle deploy                                   # builds the wheel (uv) and deploys the job
-databricks bundle run fmi_pipeline                         # months=changed (default)
-databricks bundle run fmi_pipeline --params months=all     # re-merge every month in silver
+databricks bundle deploy -t prod                           # builds the wheel (uv) and deploys the job
+databricks bundle run -t prod fmi_pipeline                 # months=changed (default)
+databricks bundle run -t prod fmi_pipeline --params months=all   # re-merge every month in silver
 ```
 
 - **Tables** are Unity Catalog managed Delta tables in `workspace.fmi_weather` (`bronze`, `silver`, `gold_daily`, `gold_features`, `gold_dq`, `gold_baselines`). The raw files are read from the volume `/Volumes/workspace/fmi_weather/raw` (see [Upload to Databricks](#upload-to-databricks)). The catalog, schema and volume are bundle variables.
@@ -223,9 +235,9 @@ databricks bundle run fmi_pipeline --params months=all     # re-merge every mont
   - Silver merges only the months whose inputs changed since it last merged them, plus the month after each, because the quality flags look back one month. A month's inputs are its bronze source file and the station list, and their checksums are recorded per month in `silver_sources`.
   - The gold tables are rebuilt.
   - So a run after one new month merges about two months in silver, not 120.
-- **Schedule:** monthly, on the 3rd at 06:00 Helsinki time, after the new month has been downloaded and uploaded. The bundle's development target pauses the schedule.
+- **Schedule:** monthly, on the 3rd at 06:00 Helsinki time; the ingest task fetches the month that just ended. Live in the `prod` target, paused in `dev`.
 
-The screenshot is of the full load, which ran before the `gold_baselines` task was added.
+The screenshot is of the full load, which ran before the `ingest` and `gold_baselines` tasks were added.
 
 ![The full-load run in the Databricks job UI: bronze 15m 45s, silver 20m 21s, then gold_daily, gold_dq and gold_features in 20–24 s each, all succeeded](images/databricks-job-run.png)
 
@@ -242,7 +254,7 @@ The screenshot is of the full load, which ran before the `gold_baselines` task w
 
 Two months (2025-06 and 2025-07) were loaded by a test run just before, so bronze and silver did 118 months in this run; the counts are the tables' totals. Every count equals the local build's. On serverless, bronze took about 8 s per month, against about 30 s locally.
 
-**Re-runs.** Before the baselines task was added, a run with nothing new took 3.3 min; with it, 5.6 min. In the 3.3-minute run: bronze checks the 120 checksums in 2.2 min, silver finds 0 of 120 months to merge, and the gold tables are rebuilt in under half a minute each. The first run after `silver_sources` was introduced had no checksums recorded yet. It re-checked all 120 months, found no changes in any of them, and recorded them, taking 18.3 min once.
+**Re-runs.** Before the baselines task was added, a run with nothing new took 3.3 min; with it, 5.6 min; with the ingest task too and 131 months, 4.6 min (serverless timings vary by a minute or so). In the 3.3-minute run: bronze checks the 120 checksums in 2.2 min, silver finds 0 of 120 months to merge, and the gold tables are rebuilt in under half a minute each. The first run after `silver_sources` was introduced had no checksums recorded yet. It re-checked all 120 months, found no changes in any of them, and recorded them, taking 18.3 min once.
 
 ## Scaling up
 
