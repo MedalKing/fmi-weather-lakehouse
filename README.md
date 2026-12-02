@@ -110,6 +110,34 @@ python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver --targe
 
 Over 2016–2025 the table has 698,842 station-days from 211 stations. 97.7 % of them have all 24 hours, and 98.7 % have at least 20 hours of temperature in both windows. The first and last days (31 December 2015 and 1 January 2026) are partial, because the windows extend past the downloaded months.
 
+## Gold: next-day temperature features
+
+`gold_features` holds the thesis inputs for every station. The thesis predicted the next day's highest temperature at one station, Espoo Nuuksio, from four same-day values (lowest, mean and highest temperature, and precipitation) and the day of the year. Each row is a station and day, and the target `tmax_next_c` is the next day's highest temperature: FMI's value, from 18:00 UTC that day to 18:00 UTC the next. The table is rebuilt in full from `gold_daily` in about 20 s.
+
+```bash
+python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily --target data/delta/gold_features
+```
+
+- **Inputs are what is known at 18:00 UTC, when the target's window starts. This deviates from the thesis.**
+  - `tmin_c` and `tmax_c` are FMI's values.
+  - `tavg_c` and `precip_mm` are taken over the same 18–18 UTC window, not FMI's windows. The thesis used FMI's daily values, whose mean-temperature and precipitation windows extend 4 and 12 hours into the target's window.
+  - That overlap made the thesis inputs look better than they are. In a linear check (fit on training, score on validation, using the 405,190 rows with precipitation in both windows), FMI's mean temperature lowers the RMSE from 3.090 to 2.938 °C, but the 18 UTC version only to 3.089 °C. For Nuuksio, the thesis inputs give 2.459 °C and these give 2.599 °C.
+  - Results on this table are therefore not directly comparable with the thesis's. The Nuuksio check (#17) compares the daily values themselves, from `gold_daily`.
+- **Thesis inputs:** `tmin_c`, `tavg_c`, `tmax_c`, `precip_mm`, and the day of the year as `dayofyear_sin` and `dayofyear_cos`, from (day − 1) / 365.25 as in the thesis.
+- **Added inputs:** the highest temperature 1 and 2 days back, the mean temperature 1 day back, the 3- and 7-day mean temperature, the 7-day mean of the daily highs, and the 7-day precipitation total.
+  - The plan asks for lags and rolling means but doesn't say which, so this set is my choice.
+  - In a linear check they barely help: RMSE 2.973 → 2.967 °C for all stations, and 2.602 → 2.599 °C for Nuuksio. This check uses the 18 UTC inputs without precipitation, so stations without a rain gauge count, and the rows that have every lag. That's why its baseline differs from the check above. Predicting that tomorrow's high equals today's gives 3.108 °C.
+- **Lags and windows count calendar days, not rows,** and are computed per station. If a day is missing, its lag is null; a 7-day mean needs all 7 days. A gap can't make an older day look like yesterday, and one station's days never leak into another's.
+- **Only well-covered days are used:** each daily value counts only when at least 20 of its 24 hours are valid. Against FMI's daily data, tmax is within 0.1 °C on average from 19 hours up, but off by 0.3 °C at 16–18 hours. A row needs all three temperatures for its own day and the highest temperature for the next day. Precipitation can be null: about 40 % of the rows have none, mostly from stations without a rain gauge.
+- **Split:** the thesis split its rows in time order, 70 / 15 / 15 %. For 2016-01-01 to 2025-12-30 that gives fixed dates, which every station uses:
+  - train: up to 2022-12-30;
+  - validation: 2022-12-31 to 2024-06-29;
+  - test: from 2024-06-30.
+
+  The split is kept on its merits as well: a split in time is what a real forecast faces, and validation and test each span 18 months, so every season is in both.
+
+The table has 688,432 rows from 207 stations: 473,665 for training, 107,933 for validation and 106,834 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio has 3,638 rows, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps, and #17 compares them.
+
 ## Licence
 
 Code: [MIT](LICENSE).
