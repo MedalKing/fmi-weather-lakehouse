@@ -110,6 +110,25 @@ python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver --targe
 
 Over 2016–2025 the table has 698,842 station-days from 211 stations. 97.7 % of them have all 24 hours, and 98.7 % have at least 20 hours of temperature in both windows. The first and last days (31 December 2015 and 1 January 2026) are partial, because the windows extend past the downloaded months.
 
+## Gold: next-day temperature features
+
+`gold_features` holds the thesis inputs for every station. The thesis predicted the next day's highest temperature at one station from four same-day values (lowest, mean and highest temperature, and precipitation) and the day of the year. Here each row is a station and day, and the target is `tmax_next_c`, the next day's highest temperature. The table is rebuilt in full from `gold_daily` in about 20 s.
+
+```bash
+python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily --target data/delta/gold_features
+```
+
+- **Thesis inputs:** `tmin_c`, `tavg_c`, `tmax_c`, `precip_mm`, and the day of the year as `dayofyear_sin` and `dayofyear_cos`, computed from (day − 1) / 365.25 as in the thesis.
+- **Added inputs:** the highest temperature 1 and 2 days back, the mean temperature 1 day back, the 3- and 7-day mean temperature, the 7-day mean of the daily highs, and the 7-day precipitation total.
+- **Lags and windows count calendar days, not rows,** and are computed per station. If a day is missing, its lag is null; a 7-day mean needs all 7 days. A gap can't make an older day look like yesterday, and one station's days never leak into another's.
+- **Only well-covered days are used:** a day's temperatures count when at least 80 % of its hours have a valid temperature, and likewise for precipitation. A row needs all three temperatures for its own day and the highest temperature for the next day. Precipitation can be null: about 40 % of the rows have none, mostly from stations without a rain gauge.
+- **Split:** the thesis split its rows in time order, 70 / 15 / 15 %. For 2016-01-01 to 2025-12-30 that gives fixed dates, which every station uses:
+  - train: up to 2022-12-30;
+  - validation: 2022-12-31 to 2024-06-29;
+  - test: from 2024-06-30.
+
+The table has 688,370 rows from 207 stations: 473,631 for training, 107,916 for validation and 106,823 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio, the thesis station, has 3,638 rows here, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps, and #17 compares them.
+
 ## Licence
 
 Code: [MIT](LICENSE).
