@@ -80,6 +80,22 @@ Silver flags suspect values and keeps them: no row is removed. `hours_since_prev
 
 The gap and stuck checks look back at each station's last hours in the previous month. Load months in order, and if an earlier month is reloaded or arrives late, re-run the month after it. Because the look-back is one month, two cases go unflagged: a station that was silent for a whole calendar month gets no `gap` flag when it returns, and in a stuck run that crosses a month boundary only the later month's hours are flagged. Across 44 months (5.8 M station-hours), 0.9 % of rows have at least one flag.
 
+## Gold: daily values per station
+
+`gold_daily` has one row per station and day, with the day's highest and lowest temperature, mean temperature and precipitation total. It is rebuilt in full from silver in about 25 s.
+
+```bash
+python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver --target data/delta/gold_daily
+```
+
+- **Days are Finnish calendar days** (Europe/Helsinki), as in the thesis data. The days when the clocks change have 23 or 25 hours, and coverage is measured against the real length of each day.
+- **From the hourly values:** `tmax_c` is the highest hourly maximum, `tmin_c` the lowest hourly minimum, `tavg_c` the mean of the hourly means, and `precip_mm` the sum of the hourly amounts. FMI computes its own daily statistics differently, so they can differ slightly from FMI's daily data. The Nuuksio check (#17) measures by how much.
+- **Faulty values are left out:** hourly values with a `range:` or `consistency:` flag. A temperature fault removes all three temperatures of that hour, because faulty readings come in pairs such as −60.1 / +40.0 where only one value is out of range. Values flagged `gap` or `stuck:` are only suspect and are used.
+- **Coverage:** `hours_present`, `temp_hours` and `precip_hours` count the hours behind each value, and `coverage_pct` and `temp_coverage_pct` give them as a share of the day. Values are computed even from a few hours, so filter on coverage.
+- **Precipitation codes:** FMI's daily data uses −1 for "no precipitation", which the thesis mapped to 0. The hourly data has one −1 in ten years, and it is mapped to 0 the same way. Stations without a rain gauge have `precip_mm` null.
+
+Over 2016–2025 the table has 698,716 station-days from 211 stations. 97.7 % of them have all their hours, and 98.8 % have temperature for at least 80 % of the day. The first and last days (1 January 2016 and 1 January 2026) are partial, because the hourly data covers UTC months and a Finnish day starts at 22:00 or 21:00 UTC.
+
 ## Licence
 
 Code: [MIT](LICENSE).
