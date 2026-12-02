@@ -77,6 +77,21 @@ def test_summarize(xml):
     summary = observations.summarize(xml)
     assert summary.rows == 6  # 2 stations x 3 hours
     assert summary.fields == observations.PARAMETERS
+    assert summary.last == datetime(2025, 6, 1, 2, tzinfo=UTC)
+
+
+def test_a_month_cut_short_is_refused_when_asked(tmp_path, xml, monkeypatch):
+    # The sample ends at 02:00 on the 1st, so as a whole month it stops early.
+    monkeypatch.setattr(wfs, "fetch", lambda url: xml)
+    with pytest.raises(wfs.WfsResponseError, match="before the month does"):
+        observations.ingest_month(tmp_path, Month(2025, 6), through_last_hour=True)
+    assert list(tmp_path.rglob("*.gz*")) == []
+    assert manifest.read(tmp_path / "manifest.csv") == []
+
+    june_30_23 = str(int(datetime(2025, 6, 30, 23, tzinfo=UTC).timestamp())).encode()
+    full = xml.replace(b"1748743200", june_30_23)
+    monkeypatch.setattr(wfs, "fetch", lambda url: full)
+    assert observations.ingest_month(tmp_path, Month(2025, 6), through_last_hour=True)
 
 
 def test_summarize_rejects_ragged_values(xml):

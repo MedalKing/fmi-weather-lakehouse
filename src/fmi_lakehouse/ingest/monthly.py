@@ -9,7 +9,8 @@ then load only what's new.
 The job's local disk starts empty on every run, so what's already there is decided by
 the volume's manifest, not by local files: it is copied into a scratch directory, the
 missing months are downloaded next to it, and the upload sends only rows whose path and
-checksum the volume doesn't have.
+checksum the volume doesn't have. Each month is uploaded as soon as it's downloaded, so a
+catch-up over several months that fails part way keeps the months it finished.
 
 The station list is not refreshed here: a new station list changes every month's silver
 input, which would re-merge all months. Refresh it deliberately with
@@ -21,6 +22,7 @@ input, which would re-merge all months. Refresh it deliberately with
 from __future__ import annotations
 
 import argparse
+import functools
 import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -29,10 +31,16 @@ from pathlib import Path
 from fmi_lakehouse.ingest import manifest, observations, upload
 
 FIRST_MONTH = observations.Month(2016, 1)
+# A month is only taken once FMI has data up to its last hour, so a month the archive
+# is still filling in fails the run (nothing is uploaded) rather than being kept as
+# complete; the next run tries it again.
+INGEST = functools.partial(observations.ingest_month, through_last_hour=True)
 
 
 def last_complete_month(now: datetime) -> observations.Month:
-    """The month before the one now is in (UTC)."""
+    """The month before the one now is in (UTC). now must be timezone-aware."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
     now = now.astimezone(UTC)
     if now.month == 1:
         return observations.Month(now.year - 1, 12)
@@ -61,9 +69,12 @@ def refresh(
     *,
     now: datetime | None = None,
     first: observations.Month = FIRST_MONTH,
-    ingest: Callable[[Path, observations.Month], object] = observations.ingest_month,
+    ingest: Callable[[Path, observations.Month], object] = INGEST,
 ) -> tuple[list[observations.Month], list[str]]:
-    """Download the missing months into work_dir and upload them. Returns (months, uploaded)."""
+    """Download the missing months into work_dir, uploading each one as soon as it's there.
+
+    Returns (months, uploaded paths).
+    """
     remote = upload.remote_manifest(files, volume)
     if remote is None:
         raise FileNotFoundError(
@@ -71,9 +82,10 @@ def refresh(
         )
     manifest.write_atomic(work_dir / manifest.MANIFEST_NAME, remote)
     months = missing_months(remote, first, last_complete_month(now or datetime.now(UTC)))
+    uploaded: list[str] = []
     for month in months:
         ingest(work_dir, month)
-    uploaded = upload.upload(work_dir, files, volume) if months else []
+        uploaded += upload.upload(work_dir, files, volume)
     return months, uploaded
 
 

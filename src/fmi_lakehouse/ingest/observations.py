@@ -112,6 +112,7 @@ def build_url(month: Month) -> str:
 class CoverageSummary:
     rows: int  # station-hours
     fields: tuple[str, ...]
+    last: datetime | None = None  # the latest hour in the response
 
 
 def summarize(xml: bytes) -> CoverageSummary:
@@ -122,6 +123,7 @@ def summarize(xml: bytes) -> CoverageSummary:
     root = wfs.parse_feature_collection(xml)
     rows = 0
     fields: tuple[str, ...] = ()
+    last = None
     for member in root.iterfind("wfs:member", NS):
         coverage = member.find(".//gmlcov:MultiPointCoverage", NS)
         if coverage is None:
@@ -137,7 +139,12 @@ def summarize(xml: bytes) -> CoverageSummary:
         if fields and names != fields:
             raise ValueError(f"inconsistent fields: {names} vs {fields}")
         rows, fields = rows + n, names
-    return CoverageSummary(rows, fields)
+        if n:
+            latest = max(int(t) for t in positions[2::3])
+            last = latest if last is None else max(last, latest)
+    return CoverageSummary(
+        rows, fields, None if last is None else datetime.fromtimestamp(last, UTC)
+    )
 
 
 def month_path(out_dir: Path, month: Month) -> Path:
@@ -151,9 +158,14 @@ def is_complete(out_dir: Path, month: Month) -> bool:
 
 
 def ingest_month(
-    out_dir: Path, month: Month, *, force: bool = False
+    out_dir: Path, month: Month, *, force: bool = False, through_last_hour: bool = False
 ) -> manifest.ManifestRow | None:
-    """Download one month. Returns its manifest row, or None if skipped as complete."""
+    """Download one month. Returns its manifest row, or None if skipped as complete.
+
+    through_last_hour: also require data for the month's last hour. The monthly job sets
+    it, since a month that has only just ended is the one FMI might still be filling in;
+    every month of 2016-2025 runs from its first hour to its last.
+    """
     if month.window()[1] >= datetime.now(UTC):
         raise ValueError(f"{month} has not finished yet; only complete months are ingested")
     if not force and is_complete(out_dir, month):
@@ -167,6 +179,10 @@ def ingest_month(
         raise wfs.WfsResponseError(f"{month}: the response has no observations")
     if summary.fields != PARAMETERS:
         raise wfs.WfsResponseError(f"{month}: unexpected fields {summary.fields}")
+    if through_last_hour and summary.last != month.window()[1]:
+        raise wfs.WfsResponseError(
+            f"{month}: the data ends at {summary.last}, before the month does"
+        )
 
     path = month_path(out_dir, month)
     # gzip.compress writes no file name, and mtime=0 fixes the timestamp, so the bytes,

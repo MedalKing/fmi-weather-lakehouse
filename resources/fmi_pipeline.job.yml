@@ -51,7 +51,7 @@ resources:
         - task_key: bronze
           depends_on:
             - task_key: ingest
-          environment_key: ingest
+          environment_key: default
           python_wheel_task:
             package_name: fmi_weather_lakehouse
             entry_point: fmi-bronze

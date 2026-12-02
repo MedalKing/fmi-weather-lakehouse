@@ -9,7 +9,7 @@ It scales up my master's thesis ([MedalKing/interpretability-regularization-weat
 - **Leak found and fixed:** it found that the thesis inputs partly overlapped the time period they predicted, and fixes that.
 - **Where it runs:** the same code runs locally and in the cloud, where a monthly job on Databricks fetches each new month from FMI and updates every table.
 
-Built with Python, PySpark, Delta Lake and Databricks (Lakeflow Jobs, Unity Catalog, Asset Bundles, MLflow). The data moves through three layers: raw (bronze), cleaned (silver) and analysis-ready (gold). 175 automated tests run on every change.
+Built with Python, PySpark, Delta Lake and Databricks (Lakeflow Jobs, Unity Catalog, Asset Bundles, MLflow). The data moves through three layers: raw (bronze), cleaned (silver) and analysis-ready (gold). 182 automated tests run on every change.
 
 ```mermaid
 flowchart LR
@@ -42,7 +42,7 @@ flowchart LR
   - the daily figures follow FMI's own definitions, which were found by comparison with FMI's data;
   - the thesis's input leak was measured and removed;
   - the quality checks were calibrated on the data.
-- **Testing:** 175 tests, including a regression check against the thesis dataset. CI runs on the Python and Java versions that Databricks uses.
+- **Testing:** 182 tests, including a regression check against the thesis dataset. CI runs on the Python and Java versions that Databricks uses.
 
 ## Results: next-day temperature, station by station
 
@@ -51,7 +51,7 @@ flowchart LR
   <img alt="Map of Finland with 166 of the 196 scored stations (those with coordinates) coloured by the linear model's prediction error: about 1.4 °C at sea and island stations in the south-west, rising to about 4 °C in northern Lapland" src="docs/images/baselines-map.png" width="520">
 </picture>
 
-For each station, two simple predictions of tomorrow's highest temperature were scored on the most recent 18 months:
+For each station, two simple predictions of tomorrow's highest temperature were scored on the last 18 months of 2016–2025 (the thesis's test period):
 - **"Same as today"** (persistence);
 - **a linear model** on the thesis inputs.
 
@@ -66,7 +66,6 @@ At Espoo Nuuksio, the thesis station:
 ## In numbers (2016–2025)
 
 The job adds each new month; these figures are for the ten years 2016–2025.
-
 
 | | |
 |---|---|
