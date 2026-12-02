@@ -16,8 +16,8 @@ def day_rows(
 ) -> DataFrame:
     """Daily rows for one station on consecutive days; None leaves the day out.
 
-    Each day has tmax = t, tmin = t - 5, tavg = t - 2 and precipitation 1.0, fully covered
-    unless kw overrides a column for every day.
+    Each day has tmax = t, tmin = t - 5, tavg = t - 2 and precipitation 1.0 (in FMI's and
+    in the 18 UTC windows), fully covered unless kw overrides a column for every day.
     """
     names = daily.DAILY_SCHEMA.fieldNames()
     rows = []
@@ -33,6 +33,10 @@ def day_rows(
             tmin_c=t - 5,
             tavg_c=t - 2,
             precip_mm=1.0,
+            tavg_18utc_c=t - 2,
+            precip_18utc_mm=1.0,
+            tavg_18utc_hours=24,
+            precip_18utc_hours=24,
             hours_present=24,
             minmax_hours=24,
             tavg_hours=24,
@@ -105,13 +109,23 @@ def test_no_leakage_across_stations(spark: SparkSession) -> None:
     assert rows[(B, START + timedelta(days=2))].tmax_lag2_c is None
 
 
+def test_inputs_are_the_values_as_of_18_utc(spark: SparkSession) -> None:
+    # FMI's tavg and precipitation (windows ending after 18:00 UTC) are not used.
+    df = day_rows(spark, A, [20.0, 22.0], tavg_c=99.0, precip_mm=99.0, tavg_18utc_c=17.5)
+    r = by_key(features.features_frame(df))[(A, START)]
+    assert (r.tavg_c, r.precip_mm) == (17.5, 1.0)
+
+    poor = day_rows(spark, A, [20.0, 22.0], tavg_18utc_hours=19)
+    assert by_key(features.features_frame(poor)) == {}
+
+
 def test_poorly_covered_days_count_as_missing(spark: SparkSession) -> None:
     good = day_rows(spark, A, [10.0, 11.0])
     poor = day_rows(spark, A, [None, None, 12.0], minmax_hours=19)  # under 80 % of 24 hours
     rows = by_key(features.features_frame(good.unionByName(poor)))
     assert list(rows) == [(A, START)]  # day 1's target day is poorly covered
 
-    no_gauge = day_rows(spark, A, [10.0, 11.0], precip_mm=None, precip_hours=0)
+    no_gauge = day_rows(spark, A, [10.0, 11.0], precip_18utc_mm=None, precip_18utc_hours=0)
     r = by_key(features.features_frame(no_gauge))[(A, START)]
     assert (r.tmax_c, r.precip_mm) == (10.0, None)  # kept without precipitation
 
