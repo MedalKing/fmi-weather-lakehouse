@@ -119,15 +119,17 @@ python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily -
 ```
 
 - **Thesis inputs:** `tmin_c`, `tavg_c`, `tmax_c`, `precip_mm`, and the day of the year as `dayofyear_sin` and `dayofyear_cos`, computed from (day − 1) / 365.25 as in the thesis.
-- **Added inputs:** the highest temperature 1 and 2 days back, the mean temperature 1 day back, the 3- and 7-day mean temperature, the 7-day mean of the daily highs, and the 7-day precipitation total.
+- **Added inputs:** the highest temperature 1 and 2 days back, the mean temperature 1 day back, the 3- and 7-day mean temperature, the 7-day mean of the daily highs, and the 7-day precipitation total. They add little. In a linear check (fit on training, score on validation, all stations) the RMSE goes from 2.816 °C with the thesis inputs to 2.812 °C with these added, and for Nuuksio alone they don't help. Predicting that tomorrow's high equals today's gives 3.108 °C.
 - **Lags and windows count calendar days, not rows,** and are computed per station. If a day is missing, its lag is null; a 7-day mean needs all 7 days. A gap can't make an older day look like yesterday, and one station's days never leak into another's.
-- **Only well-covered days are used:** a day's temperatures count when at least 80 % of its hours have a valid temperature, and likewise for precipitation. A row needs all three temperatures for its own day and the highest temperature for the next day. Precipitation can be null: about 40 % of the rows have none, mostly from stations without a rain gauge.
+- **Only well-covered days are used:** each daily value counts only when at least 20 of its 24 hours are valid. Against FMI's daily data, tmax is within 0.1 °C on average from 19 hours up, but off by 0.3 °C at 16–18 hours. A row needs all three temperatures for its own day and the highest temperature for the next day. Precipitation can be null: about 40 % of the rows have none, mostly from stations without a rain gauge.
 - **Split:** the thesis split its rows in time order, 70 / 15 / 15 %. For 2016-01-01 to 2025-12-30 that gives fixed dates, which every station uses:
   - train: up to 2022-12-30;
   - validation: 2022-12-31 to 2024-06-29;
   - test: from 2024-06-30.
 
-The table has 688,370 rows from 207 stations: 473,631 for training, 107,916 for validation and 106,823 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio, the thesis station, has 3,638 rows here, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps, and #17 compares them.
+- **Overlapping windows:** day D's mean temperature is computed up to 22:00 UTC, but the target's window starts at 18:00 UTC on day D, so the two share four hours. FMI's daily data has the same overlap, so the thesis inputs had it too. A forecast that has to be made before 18:00 UTC can't use `tavg_c` as it is.
+
+The table has 688,367 rows from 207 stations: 473,619 for training, 107,923 for validation and 106,825 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio, the thesis station, has 3,638 rows here, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps, and #17 compares them.
 
 ## Licence
 

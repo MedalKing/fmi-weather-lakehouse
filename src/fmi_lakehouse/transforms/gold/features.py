@@ -10,9 +10,11 @@ One row per station and day d, with the target ``tmax_next_c`` (the tmax of day 
 Rows are kept when day d has tmin, tavg and tmax and day d + 1 has tmax. Precipitation
 may be null: about 40 % of the rows have none, mostly from stations without a rain gauge.
 
-Only well-covered days are used, as inputs or as targets: temperatures count when at
-least MIN_COVERAGE_PCT of the day's hours have a valid temperature, precipitation when
-that share of the hours has a valid amount. Other days count as missing.
+Only well-covered days are used, as inputs or as targets: each daily value counts when
+at least MIN_HOURS of the 24 hours behind it are valid (``minmax_hours`` for tmin and
+tmax, ``tavg_hours``, ``precip_hours``). Other values count as missing. Checked against
+FMI's daily data (all stations, 2024): with 19 or more hours, tmax differs from FMI's
+by under 0.1 °C on average; with 16-18 hours by 0.3 °C, and with 6-12 hours by 1.3 °C.
 
 Lags and rolling windows are over calendar days, not rows: a lag of one day is the day
 before, and null if that day is missing. A rolling mean over k days is null unless all k
@@ -23,6 +25,16 @@ by station).
 The lags and windows are a judgment (the plan doesn't fix them): yesterday's and the
 day before's tmax, yesterday's tavg, the 3- and 7-day mean tavg, the 7-day mean tmax and
 the 7-day precipitation total, each ending on day d.
+
+They add little: a linear regression fitted on the training split and scored on the
+validation split (all stations, the same rows) has an RMSE of 2.816 °C with the thesis
+inputs and 2.812 °C with the lags and windows added; for Nuuksio alone, 2.461 and
+2.477 °C. Tomorrow's tmax repeating today's (persistence) gives 3.108 °C.
+
+Overlap: day d's values use FMI's windows (see gold daily), and day d's tavg window
+(to 22:00 UTC) overlaps the target's tmax window (from 18:00 UTC on day d) by four
+hours. FMI's daily data has the same overlap, so the thesis inputs had it too; a
+forecast that must be issued before 18:00 UTC can't use tavg_c as it is.
 
 Split: the thesis split Nuuksio's rows in time order, 70 / 15 / 15 % (2,556 / 547 / 549
 rows of 2016-01-01 ... 2025-12-30, no days missing). Fixed dates give the same split for
@@ -52,7 +64,7 @@ from pyspark.sql.types import (
 
 from fmi_lakehouse.transforms.gold import read_table, write_table
 
-MIN_COVERAGE_PCT = 80.0
+MIN_HOURS = 20  # of 24: 80 %, rounded up
 TRAIN_END = date(2022, 12, 30)
 VALIDATION_END = date(2024, 6, 29)
 
@@ -98,7 +110,7 @@ FEATURES_SCHEMA = StructType(
 
 
 def _covered(value: str, hours: str) -> Column:
-    return F.when(100 * F.col(hours) / F.col("hours_expected") >= MIN_COVERAGE_PCT, F.col(value))
+    return F.when(F.col(hours) >= MIN_HOURS, F.col(value))
 
 
 def split_of(day: Column) -> Column:
@@ -118,9 +130,9 @@ def features_frame(daily: DataFrame) -> DataFrame:
         "latitude",
         "longitude",
         F.unix_date("date").alias("_day"),
-        _covered("tmin_c", "temp_hours").alias("tmin"),
-        _covered("tavg_c", "temp_hours").alias("tavg"),
-        _covered("tmax_c", "temp_hours").alias("tmax"),
+        _covered("tmin_c", "minmax_hours").alias("tmin"),
+        _covered("tavg_c", "tavg_hours").alias("tavg"),
+        _covered("tmax_c", "minmax_hours").alias("tmax"),
         _covered("precip_mm", "precip_hours").alias("precip"),
     )
     by_day = Window.partitionBy("fmisid").orderBy("_day")

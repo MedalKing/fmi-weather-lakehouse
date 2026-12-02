@@ -33,12 +33,11 @@ def day_rows(
             tmin_c=t - 5,
             tavg_c=t - 2,
             precip_mm=1.0,
-            hours_expected=24,
             hours_present=24,
-            temp_hours=24,
+            minmax_hours=24,
+            tavg_hours=24,
             precip_hours=24,
             coverage_pct=100.0,
-            temp_coverage_pct=100.0,
             year=d.year,
         )
         row.update(kw)
@@ -108,7 +107,7 @@ def test_no_leakage_across_stations(spark: SparkSession) -> None:
 
 def test_poorly_covered_days_count_as_missing(spark: SparkSession) -> None:
     good = day_rows(spark, A, [10.0, 11.0])
-    poor = day_rows(spark, A, [None, None, 12.0], temp_hours=19)  # 79 % of 24 hours
+    poor = day_rows(spark, A, [None, None, 12.0], minmax_hours=19)  # under 80 % of 24 hours
     rows = by_key(features.features_frame(good.unionByName(poor)))
     assert list(rows) == [(A, START)]  # day 1's target day is poorly covered
 
