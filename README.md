@@ -7,22 +7,21 @@ An automated data pipeline for ten years (2016–2025) of hourly weather observa
 It scales up my master's thesis ([MedalKing/interpretability-regularization-weather](https://github.com/MedalKing/interpretability-regularization-weather)), which predicted tomorrow's highest temperature at one station, Espoo Nuuksio, from ready-made daily data.
 - **Rebuild:** this project rebuilds those daily figures from the raw hourly data for every station, and verifies the rebuild against the thesis dataset.
 - **Leak found and fixed:** it found that the thesis inputs partly overlapped the time period they predicted, and fixes that.
-- **Where it runs:** the same code runs locally and in the cloud, on Databricks.
+- **Where it runs:** the same code runs locally and in the cloud, where a monthly job on Databricks fetches each new month from FMI and updates every table.
 
 Built with Python, PySpark, Delta Lake and Databricks (Lakeflow Jobs, Unity Catalog, Asset Bundles, MLflow). The data moves through three layers: raw (bronze), cleaned (silver) and analysis-ready (gold). 175 automated tests run on every change.
 
 ```mermaid
 flowchart LR
-    fmi["FMI open data<br/>hourly"] -->|"download, 1 request per month<br/>(outside Databricks)"| raw["raw files<br/>+ checksums"]
-    raw -->|"upload, only new or changed files"| vol["Unity Catalog volume"]
-    subgraph job["Lakeflow job on Databricks"]
-        bronze["bronze<br/>every reading as delivered"] --> silver["silver<br/>one row per station-hour<br/>+ quality flags"]
+    fmi["FMI open data<br/>hourly"] -->|"new months only"| ingest
+    subgraph job["Lakeflow job on Databricks, monthly"]
+        ingest["ingest<br/>fetch last month"] --> vol["Unity Catalog volume<br/>raw files + checksums"]
+        vol --> bronze["bronze<br/>every reading as delivered"] --> silver["silver<br/>one row per station-hour<br/>+ quality flags"]
         silver --> daily["gold_daily<br/>daily figures"]
         daily --> features["gold_features<br/>next-day prediction inputs"]
         features --> baselines["gold_baselines<br/>prediction error per station"]
         silver --> dq["gold_dq<br/>data quality per month"]
     end
-    vol --> bronze
 ```
 
 ## What this demonstrates
@@ -38,7 +37,7 @@ flowchart LR
   - window functions per station over ten years;
   - broadcast joins;
   - `applyInPandas` for per-station models.
-- **Databricks:** an Asset Bundle deploys a six-task Lakeflow job on serverless compute, with Unity Catalog tables and volumes, and MLflow tracking. The job has processed all ten years.
+- **Databricks:** an Asset Bundle deploys a seven-task Lakeflow job on serverless compute that updates itself monthly, with Unity Catalog tables and volumes, and MLflow tracking.
 - **Decisions backed by measurement:**
   - the daily figures follow FMI's own definitions, which were found by comparison with FMI's data;
   - the thesis's input leak was measured and removed;
@@ -65,6 +64,9 @@ At Espoo Nuuksio, the thesis station:
 [More on the baselines](docs/design-notes.md#gold-per-station-baselines). The map is drawn by [scripts/plot_baselines_map.py](scripts/plot_baselines_map.py).
 
 ## In numbers (2016–2025)
+
+The job adds each new month; these figures are for the ten years 2016–2025.
+
 
 | | |
 |---|---|
@@ -95,22 +97,23 @@ Each stage is a small, tested Python module with its own command. The [design no
 
 ## Databricks job
 
-The same code runs on Databricks Free Edition as a Lakeflow job with six tasks on serverless compute.
+The same code runs on Databricks Free Edition as a Lakeflow job with seven tasks on serverless compute, and keeps itself up to date.
+- **Monthly update:** on the 3rd of each month, the first task fetches last month from FMI into a Unity Catalog volume. Bronze loads only the new file, silver merges only the changed months, and the gold tables are rebuilt.
 - **Deployment:** it's deployed from the repo with a Databricks Asset Bundle ([databricks.yml](databricks.yml), [resources/](resources/)). The package is built as a wheel, and each task runs one of its commands.
 - **Tables:** Unity Catalog managed Delta tables in `workspace.fmi_weather`.
-- **Schedule:** monthly. It's paused while the job runs in development mode.
 
 ```bash
-databricks bundle deploy                 # builds the wheel and deploys the job
-databricks bundle run fmi_pipeline       # incremental: only new or changed months
+databricks bundle deploy -t prod         # builds the wheel and deploys the scheduled job
+databricks bundle run -t prod fmi_pipeline
 ```
 
 ![The full-load run in the Databricks job UI: bronze 15m 45s, silver 20m 21s, then gold_daily, gold_dq and gold_features in 20–24 s each, all succeeded](docs/images/databricks-job-run.png)
 
 | Run | Time |
 |---|---|
-| Full load, 2016–2025 (the screenshot, before the sixth task, baselines, was added) | 36.9 min |
-| Nothing new, all six tasks | 5.6 min (silver merges 0 of 120 months) |
+| Full load, 2016–2025 (the screenshot; the ingest and baselines tasks came later) | 36.9 min |
+| First self-update: fetched and loaded the 11 months January–November 2026 | 49 min (38.7 of them downloading) |
+| Nothing new, all seven tasks | 4.6 min (silver merges 0 of 131 months) |
 
 More in the [design notes](docs/design-notes.md#databricks-job).
 

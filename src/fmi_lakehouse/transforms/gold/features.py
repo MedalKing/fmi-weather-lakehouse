@@ -51,9 +51,11 @@ may use them better.
 
 Split: the thesis split Nuuksio's rows in time order, 70 / 15 / 15 % (2,556 / 547 / 549
 rows of 2016-01-01 ... 2025-12-30, no days missing). Fixed dates give the same split for
-every station: train up to TRAIN_END, validation up to VALIDATION_END, test after. Kept
-on its merits, not only for the thesis: a split in time is what a forecast faces, and
-validation and test each span 18 months, so every season is in both.
+every station: train up to TRAIN_END, validation up to VALIDATION_END, test up to
+TEST_END. Kept on its merits, not only for the thesis: a split in time is what a forecast
+faces, and validation and test each span 18 months, so every season is in both. Days
+after TEST_END, which the monthly job keeps adding, are ``recent``: the test set stays
+the thesis's, so results on it don't change as data arrives.
 
     python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily \\
         --target data/delta/gold_features
@@ -82,6 +84,7 @@ from fmi_lakehouse.transforms.gold import read_table, write_table
 MIN_HOURS = 20  # of 24: 80 %, rounded up
 TRAIN_END = date(2022, 12, 30)
 VALIDATION_END = date(2024, 6, 29)
+TEST_END = date(2025, 12, 30)  # the thesis's last row; later days are "recent"
 
 # column: (source, offset in days from day d)
 LAGS = {
@@ -133,7 +136,8 @@ def split_of(day: Column) -> Column:
     return (
         F.when(day <= F.lit(TRAIN_END), "train")
         .when(day <= F.lit(VALIDATION_END), "validation")
-        .otherwise("test")
+        .when(day <= F.lit(TEST_END), "test")
+        .otherwise("recent")
     )
 
 

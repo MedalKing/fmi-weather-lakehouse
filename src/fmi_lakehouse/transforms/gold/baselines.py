@@ -1,7 +1,7 @@
 """Gold baselines: next-day tmax per station, persistence and linear regression.
 
 "The thesis baseline at scale": for every station in gold_features, two baselines are
-scored on the test split (from 2024-06-30), each station on its own:
+scored on the test split (2024-06-30 to 2025-12-30), each station on its own:
 - persistence: tomorrow's tmax is today's tmax;
 - linear regression (ordinary least squares) on the thesis inputs (tmin, tavg, tmax, day
   of year as sine and cosine), fitted on the training split only (up to 2022-12-30).
