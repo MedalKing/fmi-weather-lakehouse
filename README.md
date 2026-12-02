@@ -80,6 +80,36 @@ Silver flags suspect values and keeps them: no row is removed. `hours_since_prev
 
 The gap and stuck checks look back at each station's last hours in the previous month. Load months in order, and if an earlier month is reloaded or arrives late, re-run the month after it. Because the look-back is one month, two cases go unflagged: a station that was silent for a whole calendar month gets no `gap` flag when it returns, and in a stuck run that crosses a month boundary only the later month's hours are flagged. Across 44 months (5.8 M station-hours), 0.9 % of rows have at least one flag.
 
+## Gold: daily values per station
+
+`gold_daily` has one row per station and day, with the day's highest and lowest temperature, mean temperature and precipitation total. They are computed from the hourly values the same way as FMI's own daily statistics, which the thesis used. The table is rebuilt in full from silver in about 20 s.
+
+```bash
+python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver --target data/delta/gold_daily
+```
+
+**FMI's days.** FMI doesn't use one day boundary for everything. Comparing every candidate window with FMI's daily data showed which window it uses for each value:
+
+| Value | From the hourly values | Window for day D (UTC) | Agreement with FMI (all stations, 2024) |
+|---|---|---|---|
+| `tmax_c`, `tmin_c` | highest maximum, lowest minimum | D−1 18:00 to D 18:00 | 99.4 % identical |
+| `tavg_c` | mean of the hourly means | D−1 22:00 to D 22:00 | mean difference 0.11 °C |
+| `precip_mm` | sum | D 06:00 to D+1 06:00 | mean difference 0.04 mm |
+
+- No window reproduces FMI's daily mean exactly (FMI probably computes it from other data), so `tavg_c` uses the closest one.
+- Finnish calendar days, the first choice, differ from FMI by 0.20 / 0.34 / 0.26 °C and 1.06 mm.
+- Against the thesis's Nuuksio data, tmax and tmin are 99.9 % identical.
+
+**Faulty values.** An hour with an out-of-range temperature (a `range:` flag) loses all three of its temperatures, because faulty readings come in pairs such as −60.1 / +40.0 where only one value is out of range. FMI's daily data leaves those hours out too. Out-of-range precipitation is also left out. Values flagged `consistency:`, `gap` or `stuck:` are kept: most temperature consistency flags are only 0.1–0.2 °C, and FMI keeps those hours.
+
+**Coverage.** `minmax_hours` (hours with both a maximum and a minimum), `tavg_hours`, `precip_hours`, `tavg_18utc_hours` and `precip_18utc_hours` count the valid hours behind each value, out of 24. `hours_present` and `coverage_pct` count the station's hours in the mean-temperature window. Values are computed even from a few hours, so filter on the counts. Against FMI, tmax differs by under 0.1 °C on average once 19 or more hours are present, and by about 1.3 °C with 6–12 hours.
+
+**Values as of 18:00 UTC.** FMI's windows for mean temperature (until 22:00 UTC) and precipitation (until 06:00 UTC the next day) run past 18:00 UTC, when the next day's maximum-temperature window starts. Used to predict that maximum, they contain part of what they predict. `tavg_18utc_c` and `precip_18utc_mm` are the same values over the 18–18 UTC window, and the feature table uses them. In a linear check, FMI's mean temperature improves next-day predictions (RMSE 3.090 → 2.938 °C) only through those overlapping hours: the 18 UTC version gives 3.089 °C.
+
+**Precipitation codes.** FMI's daily data uses −1 for "no precipitation", which the thesis mapped to 0. The hourly data has one −1 in ten years, and it is mapped to 0 the same way. Stations without a rain gauge have `precip_mm` null.
+
+Over 2016–2025 the table has 698,842 station-days from 211 stations. 97.7 % of them have all 24 hours, and 98.7 % have at least 20 hours of temperature in both windows. The first and last days (31 December 2015 and 1 January 2026) are partial, because the windows extend past the downloaded months.
+
 ## Licence
 
 Code: [MIT](LICENSE).
