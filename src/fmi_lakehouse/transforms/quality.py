@@ -83,6 +83,14 @@ STUCK_EXEMPT: dict[str, Callable[[Column], Column]] = {
 # flagged row (and the latest row, for the gap).
 LOOKBACK_ROWS = max(STUCK_HOURS.values()) - 1
 
+# Every flag add_flags can produce, in a fixed order (for reports with a column per flag).
+ALL_FLAGS = (
+    *(f"range:{column}" for column in RANGES),
+    *(f"consistency:{name}" for name, *_ in CONSISTENCY),
+    "gap",
+    *(f"stuck:{column}" for column in STUCK_HOURS),
+)
+
 
 def _flag(condition: Column, name: str) -> Column:
     return F.when(condition, F.lit(name))

@@ -110,6 +110,20 @@ python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver --targe
 
 Over 2016–2025 the table has 698,842 station-days from 211 stations. 97.7 % of them have all 24 hours, and 98.7 % have at least 20 hours of temperature in both windows. The first and last days (31 December 2015 and 1 January 2026) are partial, because the windows extend past the downloaded months.
 
+## Gold: data quality per station and month
+
+`gold_dq` has one row per station and month. Each row gives the hours expected and present, the coverage, the hours with temperature and with precipitation, the hours with any QC flag, and a count for each flag (for example `range_air_temp_avg_c`, `gap`, `stuck_rel_humidity_avg_pct`). Every month from a station's first month to its last has a row, so a month in which the station sent nothing shows as 0 % coverage rather than being absent. The table is rebuilt in full from silver in about 25 s.
+
+```bash
+python -m fmi_lakehouse.transforms.gold.dq --silver data/delta/silver --target data/delta/gold_dq
+```
+
+**2016–2025 in numbers:**
+- 23,114 station-months from 211 stations. Overall they have 99.0 % of their hours, and the 175 network-121 stations that sent data have 99.1 %.
+- 155 stations in network 121 report in all 120 months. 99 station-months are completely silent.
+- **Lowest coverage:** island and lighthouse stations such as Kokkola Santahaka and Liperi Tuiskavanluoto (both 82.9 %, with 19 silent months).
+- **Most flags:** fell-top stations such as Muonio Laukukero (8.9 % of hours flagged) and Enontekiö Kilpisjärvi Saana (8.6 %). The median station has 0.7 % of its hours flagged.
+
 ## Licence
 
 Code: [MIT](LICENSE).
