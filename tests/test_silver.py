@@ -361,3 +361,30 @@ def test_main_merges_only_changed_months(
     out = capsys.readouterr().out
     assert "2 of 2 months to merge" in out
     assert "2025-06: 0 inserted, 1 updated, 0 deleted" in out
+
+
+def test_relative_paths_through_silver_and_gold(
+    spark: SparkSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Silver and gold with the CLIs' relative defaults, from a working directory that
+    isn't the Spark JVM's: the station CSV, the MERGE, silver_sources and gold's
+    DESCRIBE DETAIL check all get absolute paths."""
+    from fmi_lakehouse.transforms.gold import daily, dq
+
+    monkeypatch.chdir(tmp_path)
+    Path("data/raw/stations").mkdir(parents=True)
+    stations(spark).toPandas().to_csv("data/raw/stations/network-121.csv", index=False)
+    month_of_data(spark, JUNE).write.format("delta").partitionBy("year", "month").save(
+        str(tmp_path / "data/delta/bronze")
+    )
+    silver.main(
+        [
+            "--bronze", "data/delta/bronze",
+            "--stations", "data/raw/stations/network-121.csv",
+            "--target", "data/delta/silver",
+        ]
+    )  # fmt: skip
+    assert silver.read_table(spark, "data/delta/silver").count() == 3
+    assert set(silver.read_sources(spark, "data/delta/silver")) == {JUNE}
+    assert daily.build(spark, "data/delta/silver", "data/delta/gold_daily") > 0
+    assert dq.build(spark, "data/delta/silver", "data/delta/gold_dq") == 2  # two stations

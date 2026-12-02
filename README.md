@@ -1,12 +1,53 @@
 # fmi-weather-lakehouse
 
-PySpark and Delta Lake pipeline over Finnish Meteorological Institute open weather data, run on Databricks.
+A PySpark and Delta Lake pipeline over ten years (2016–2025) of hourly observations from all of the Finnish Meteorological Institute's automatic weather stations. It builds bronze, silver and gold tables. The same tested code runs locally and as a scheduled Lakeflow job on Databricks Free Edition.
 
-Work in progress. The full README with an architecture diagram and the real numbers comes at the end of the core milestone.
+It grew out of a master's thesis ([MedalKing/interpretability-regularization-weather](https://github.com/MedalKing/interpretability-regularization-weather)) that predicted the next day's highest temperature at one station, Espoo Nuuksio, from daily data. This pipeline rebuilds that daily data from hourly observations for every station, checks the rebuild against the thesis data, and produces the same kind of inputs for all of them.
+
+```mermaid
+flowchart LR
+    fmi["FMI open data<br/>WFS, hourly"] -->|"ingest, 1 request per month<br/>(outside Databricks)"| raw["data/raw<br/>gzipped XML + manifest"]
+    raw -->|"upload, only new or changed files"| vol["Unity Catalog volume<br/>workspace.fmi_weather.raw"]
+    subgraph job["Lakeflow job on serverless (monthly)"]
+        bronze["bronze<br/>long: station, hour, parameter, value"] --> silver["silver<br/>one row per station-hour<br/>+ QC flags"]
+        silver --> daily["gold_daily<br/>FMI's daily values"]
+        daily --> features["gold_features<br/>next-day tmax inputs"]
+        silver --> dq["gold_dq<br/>coverage and flags per month"]
+    end
+    vol --> bronze
+```
+
+## In numbers (2016–2025)
+
+| | |
+|---|---|
+| Stations | 211 (175 of FMI's network 121 of automatic weather stations, plus 36 others that report hourly) |
+| Raw data | 120 monthly files, about 2 GB of XML (252 MB gzipped), downloaded in about 7 hours |
+| bronze | 201,043,056 values (station × hour × parameter, 12 parameters) |
+| silver | 16,724,848 station-hours. 0.97 % have at least one quality flag, and 99.0 % of the expected hours are present |
+| gold | 698,842 station-days, 688,432 feature rows (one per station-day with a next day), 23,114 station-months of data-quality summary |
+| Databricks job | 36.9 min for the full load, 3.3 min for a run with nothing new |
+| Check against the thesis | On days with all 24 hours, Nuuksio's rebuilt daily maximum and minimum are identical to the thesis data on 99.9 % of days, and never more than 0.2 °C off |
+
+**Medium data, on purpose.** This is not big data, and it isn't a production system. About 200 M values fit on one machine, and DuckDB or Polars could handle them too. It's sized so it runs for free. Spark earns its place through the shape of the work:
+- parsing XML into long rows;
+- pivoting long to wide;
+- window functions per station over ten years;
+- incremental `MERGE` into partitioned Delta tables, kept current by a scheduled job.
+
+More stations need no code changes. Extra parameters or 10-minute data follow the same design, but need code changes:
+- the parameter list;
+- the stored query and request size;
+- the on-the-hour filter;
+- the 24-hour day.
 
 ## Local development
 
-Requirements: Python 3.12–3.14 and Java 17, 21 or 25. The dev container uses Python 3.14 and Java 25. CI runs twice: on Python 3.14 with Java 25, and on Python 3.12 with Java 17, which is what Databricks serverless (environment v6) runs. Alternatively, open the repo in the dev container (`.devcontainer/`), which has both.
+Requirements: Python 3.12–3.14 and Java 17, 21 or 25. Alternatively, open the repo in the dev container (`.devcontainer/`), which has Python 3.14 and Java 25.
+
+CI runs two jobs side by side on a self-hosted runner, each with three pytest workers:
+- Python 3.14 with Java 25, plus the lint;
+- Python 3.12 with Java 17, the versions Databricks serverless runs.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
@@ -20,6 +61,22 @@ The first Spark start downloads the Delta Lake JARs from Maven Central.
 PySpark (with pandas and PyArrow) and delta-spark are in the `spark` extra, which `dev` includes. The base package has no Spark dependency: Databricks provides its own Spark and Delta, and ingest doesn't use Spark.
 
 Pinned versions: PySpark 4.2.0 with delta-spark 4.4.1. PySpark 4.3 exists, but no delta-spark release supports it yet (4.4.x allows PySpark up to 4.2.0). Python 3.15 and Java 27 are not supported by Spark 4.2; a local test on Java 27 fails to start the JVM.
+
+## Quickstart: one month end to end
+
+With the dev install above, this downloads one month (about 3–4 minutes) and builds every table from it locally under `data/`:
+
+```bash
+python -m fmi_lakehouse.ingest.stations
+python -m fmi_lakehouse.ingest.observations 2025-06
+python -m fmi_lakehouse.transforms.bronze          # data/raw -> data/delta/bronze
+python -m fmi_lakehouse.transforms.silver          # -> data/delta/silver
+python -m fmi_lakehouse.transforms.gold.daily      # -> data/delta/gold_daily
+python -m fmi_lakehouse.transforms.gold.features   # -> data/delta/gold_features
+python -m fmi_lakehouse.transforms.gold.dq         # -> data/delta/gold_dq
+```
+
+June 2025 gives 1,701,552 bronze values, 141,796 silver station-hours, 6,245 station-days, 5,412 feature rows and 200 station-months. The transforms take about 2 minutes after the download. Each transform also has a console script (`fmi-bronze`, `fmi-silver`, …), which is how the Databricks job runs them.
 
 ## Ingest
 
@@ -49,7 +106,7 @@ python -m fmi_lakehouse.ingest.upload --raw data/raw --dry-run   # list what wou
 - **Local files are checked first.** Each local file is checked against its manifest checksum before upload.
 - **Credentials** come from the environment or a Databricks CLI profile, never from the repo.
 
-The first upload of all 123 files (120 months, the station list and the manifest, 252 MB) took 51 s. A re-run uploaded nothing and took 4 s.
+The first upload of all 123 files (120 months, the station list as XML and CSV, and the manifest; 252 MB) took 51 s. A re-run uploaded nothing and took 4 s.
 
 ## Bronze
 
@@ -70,7 +127,7 @@ Silver has one row per station and hour. Each of the 12 parameters gets its own 
 
 ```bash
 python -m fmi_lakehouse.transforms.silver --bronze data/delta/bronze \
-    --stations data/raw/stations/network-121.csv --target data/delta/silver   # all months in bronze
+    --stations data/raw/stations/network-121.csv --target data/delta/silver   # months whose inputs changed
 ```
 
 For each month, silver:
@@ -96,7 +153,7 @@ Silver flags suspect values and keeps them: no row is removed. `hours_since_prev
 | `gap` | More than one hour since the station's previous row |
 | `stuck:<column>` | The same value for 6 or more consecutive hours (12 for humidity). Calm wind and humidity of 95 % or more are exempt |
 
-The gap and stuck checks look back at each station's last hours in the previous month. Load months in order, and if an earlier month is reloaded or arrives late, re-run the month after it. Because the look-back is one month, two cases go unflagged: a station that was silent for a whole calendar month gets no `gap` flag when it returns, and in a stuck run that crosses a month boundary only the later month's hours are flagged. Across 44 months (5.8 M station-hours), 0.9 % of rows have at least one flag.
+The gap and stuck checks look back at each station's last hours in the previous month. Load months in order, and if an earlier month is reloaded or arrives late, re-run the month after it. Because the look-back is one month, two cases go unflagged: a station that was silent for a whole calendar month gets no `gap` flag when it returns, and in a stuck run that crosses a month boundary only the later month's hours are flagged. Across all ten years (16.7 M station-hours), 0.97 % of rows have at least one flag. The most common are stuck humidity (62,548 rows), stuck temperature (51,448), stuck pressure (21,005) and gaps (19,855).
 
 ## Gold: daily values per station
 
@@ -116,7 +173,7 @@ python -m fmi_lakehouse.transforms.gold.daily --silver data/delta/silver --targe
 
 - No window reproduces FMI's daily mean exactly (FMI probably computes it from other data), so `tavg_c` uses the closest one.
 - Finnish calendar days, the first choice, differ from FMI by 0.20 / 0.34 / 0.26 °C and 1.06 mm.
-- Against the thesis's Nuuksio data, tmax and tmin are 99.9 % identical.
+- Against the thesis's Nuuksio data, tmax and tmin are 99.9 % identical on days with all 24 hours.
 
 **Faulty values.** An hour with an out-of-range temperature (a `range:` flag) loses all three of its temperatures, because faulty readings come in pairs such as −60.1 / +40.0 where only one value is out of range. FMI's daily data leaves those hours out too. Out-of-range precipitation is also left out. Values flagged `consistency:`, `gap` or `stuck:` are kept: most temperature consistency flags are only 0.1–0.2 °C, and FMI keeps those hours.
 
@@ -140,10 +197,10 @@ python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily -
   - `tmin_c` and `tmax_c` are FMI's values.
   - `tavg_c` and `precip_mm` are taken over the same 18–18 UTC window, not FMI's windows. The thesis used FMI's daily values, whose mean-temperature and precipitation windows extend 4 and 12 hours into the target's window.
   - That overlap made the thesis inputs look better than they are. In a linear check (fit on training, score on validation, using the 405,190 rows with precipitation in both windows), FMI's mean temperature lowers the RMSE from 3.090 to 2.938 °C, but the 18 UTC version only to 3.089 °C. For Nuuksio, the thesis inputs give 2.459 °C and these give 2.599 °C.
-  - Results on this table are therefore not directly comparable with the thesis's. The Nuuksio check (#17) compares the daily values themselves, from `gold_daily`.
+  - Results on this table are therefore not directly comparable with the thesis's. The [Nuuksio check](#nuuksio-check-against-the-thesis) compares the daily values themselves, from `gold_daily`.
 - **Thesis inputs:** `tmin_c`, `tavg_c`, `tmax_c`, `precip_mm`, and the day of the year as `dayofyear_sin` and `dayofyear_cos`, from (day − 1) / 365.25 as in the thesis.
 - **Added inputs:** the highest temperature 1 and 2 days back, the mean temperature 1 day back, the 3- and 7-day mean temperature, the 7-day mean of the daily highs, and the 7-day precipitation total.
-  - The plan asks for lags and rolling means but doesn't say which, so this set is my choice.
+  - Which lags and windows to use is a judgment call; this is a small, conventional set.
   - In a linear check they barely help: RMSE 2.973 → 2.967 °C for all stations, and 2.602 → 2.599 °C for Nuuksio. This check uses the 18 UTC inputs without precipitation, so stations without a rain gauge count, and the rows that have every lag. That's why its baseline differs from the check above. Predicting that tomorrow's high equals today's gives 3.108 °C.
 - **Lags and windows count calendar days, not rows,** and are computed per station. If a day is missing, its lag is null; a 7-day mean needs all 7 days. A gap can't make an older day look like yesterday, and one station's days never leak into another's.
 - **Only well-covered days are used:** each daily value counts only when at least 20 of its 24 hours are valid. Against FMI's daily data, tmax is within 0.1 °C on average from 19 hours up, but off by 0.3 °C at 16–18 hours. A row needs all three temperatures for its own day and the highest temperature for the next day. Precipitation can be null: about 40 % of the rows have none, mostly from stations without a rain gauge.
@@ -154,7 +211,7 @@ python -m fmi_lakehouse.transforms.gold.features --daily data/delta/gold_daily -
 
   The split is kept on its merits as well: a split in time is what a real forecast faces, and validation and test each span 18 months, so every season is in both.
 
-The table has 688,432 rows from 207 stations: 473,665 for training, 107,933 for validation and 106,834 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio has 3,638 rows, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps, and #17 compares them.
+The table has 688,432 rows from 207 stations: 473,665 for training, 107,933 for validation and 106,834 for testing. 172 stations have at least 3,000 rows. Espoo Nuuksio has 3,638 rows, against 3,652 in the thesis. The missing days are below the coverage limit or have gaps (see the [Nuuksio check](#nuuksio-check-against-the-thesis)).
 
 ## Gold: data quality per station and month
 
@@ -188,7 +245,7 @@ Where the differences come from:
 - **The mean temperature.** FMI's daily mean isn't the mean of the hourly means in any window (see the gold daily section), so it agrees only to about 0.1 °C.
 - **Rounding in precipitation sums.** These differ by 0.1–0.3 mm. The thesis mapped FMI's codes −1 ("none") and 0 ("under 0.1 mm") to 0.0, and the hourly sums give 0.0 on those days as well.
 
-**Baselines.** On the thesis's test split (2024-06-30 onwards), the thesis data gives a persistence RMSE of 2.645 °C and a linear RMSE of 2.315 °C, matching the plan's 2.64 and 2.31. The rebuilt daily values give 2.651 and 2.337 °C. The test checks both.
+**Baselines.** On the thesis's test split (2024-06-30 onwards), the thesis data gives a persistence RMSE of 2.645 °C and a linear RMSE of 2.315 °C, matching the thesis's 2.64 and 2.31. The rebuilt daily values give 2.651 and 2.337 °C. The test checks both.
 
 **The feature table.** Over the thesis period it has 3,638 Nuuksio rows, against 3,652. The 14 missing rows are the days below the 20-hour coverage limit, or the day before one. Its mean temperature and precipitation are taken as of 18:00 UTC (see the feature table section), so they deliberately differ from the thesis, and a linear model on them scores about 2.45 °C on the same test split.
 
@@ -218,7 +275,7 @@ databricks bundle run fmi_pipeline --params months=all     # re-merge every mont
 
 ![The full-load run in the Databricks job UI: bronze 15m 45s, silver 20m 21s, then gold_daily, gold_dq and gold_features in 20–24 s each, all succeeded](docs/images/databricks-job-run.png)
 
-**The full load on Free Edition** (2016–2025, from empty tables):
+**The full load on Free Edition** (2016–2025):
 
 | Task | Time | Rows |
 |---|---|---|

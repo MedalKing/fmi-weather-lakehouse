@@ -9,7 +9,8 @@ from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import StructType
 
-from fmi_lakehouse.transforms.silver import _is_path, read_table
+from fmi_lakehouse.transforms.paths import is_path, location
+from fmi_lakehouse.transforms.silver import read_table
 
 if TYPE_CHECKING:
     from delta.tables import DeltaTableBuilder
@@ -56,7 +57,7 @@ def write_table(df: DataFrame, target: str, schema: StructType, partition_by: li
 
     def builder(create: Callable[[SparkSession], DeltaTableBuilder]) -> DeltaTableBuilder:
         b = create(spark)
-        b = b.location(target) if _is_path(target) else b.tableName(target)
+        b = b.location(location(target)) if is_path(target) else b.tableName(target)
         return b.addColumns(schema).partitionedBy(*partition_by)
 
     builder(DeltaTable.createIfNotExists).execute()
@@ -66,12 +67,12 @@ def write_table(df: DataFrame, target: str, schema: StructType, partition_by: li
     # One task per partition value, so each year is written as one file rather than one
     # per shuffle partition.
     out = conform(df, schema).repartition(*partition_by).write.format("delta").mode("overwrite")
-    if _is_path(target):
-        out.save(target)
+    if is_path(target):
+        out.save(location(target))
     else:
         out.saveAsTable(target)
 
 
 def _partition_columns(spark: SparkSession, target: str) -> list[str]:
-    name = f"delta.`{target}`" if _is_path(target) else target
+    name = f"delta.`{location(target)}`" if is_path(target) else target
     return list(spark.sql(f"DESCRIBE DETAIL {name}").first().partitionColumns)
