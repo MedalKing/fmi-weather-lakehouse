@@ -34,6 +34,16 @@ dev = [
     "ruff==0.17.6",
 ]
 
+# One command per transform: the Databricks job runs them as python_wheel_task entry
+# points (databricks.yml), and they work the same locally.
+[project.scripts]
+fmi-bronze = "fmi_lakehouse.transforms.bronze:main"
+fmi-silver = "fmi_lakehouse.transforms.silver:main"
+fmi-gold-daily = "fmi_lakehouse.transforms.gold.daily:main"
+fmi-gold-features = "fmi_lakehouse.transforms.gold.features:main"
+fmi-gold-dq = "fmi_lakehouse.transforms.gold.dq:main"
+fmi-upload = "fmi_lakehouse.ingest.upload:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/fmi_lakehouse"]
 
