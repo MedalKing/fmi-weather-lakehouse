@@ -58,15 +58,19 @@ def write_table(df: DataFrame, target: str, schema: StructType, partition_by: li
     def builder(create: Callable[[SparkSession], DeltaTableBuilder]) -> DeltaTableBuilder:
         b = create(spark)
         b = b.location(location(target)) if is_path(target) else b.tableName(target)
-        return b.addColumns(schema).partitionedBy(*partition_by)
+        b = b.addColumns(schema)
+        return b.partitionedBy(*partition_by) if partition_by else b
 
     builder(DeltaTable.createIfNotExists).execute()
     current = read_table(spark, target)
     if current.schema != schema or _partition_columns(spark, target) != partition_by:
         builder(DeltaTable.replace).execute()
     # One task per partition value, so each year is written as one file rather than one
-    # per shuffle partition.
-    out = conform(df, schema).repartition(*partition_by).write.format("delta").mode("overwrite")
+    # per shuffle partition. An unpartitioned (small) table is written as one file;
+    # repartition(1) rather than coalesce(1), so the work before it keeps its parallelism.
+    data = conform(df, schema)
+    data = data.repartition(*partition_by) if partition_by else data.repartition(1)
+    out = data.write.format("delta").mode("overwrite")
     if is_path(target):
         out.save(location(target))
     else:

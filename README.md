@@ -12,6 +12,7 @@ flowchart LR
         bronze["bronze<br/>long: station, hour, parameter, value"] --> silver["silver<br/>one row per station-hour<br/>+ QC flags"]
         silver --> daily["gold_daily<br/>FMI's daily values"]
         daily --> features["gold_features<br/>next-day tmax inputs"]
+        features --> baselines["gold_baselines<br/>RMSE per station"]
         silver --> dq["gold_dq<br/>coverage and flags per month"]
     end
     vol --> bronze
@@ -26,6 +27,7 @@ flowchart LR
 | bronze | 201,043,056 values (station × hour × parameter, 12 parameters) |
 | silver | 16,724,848 station-hours. 0.97 % have at least one quality flag, and 99.0 % of the expected hours are present |
 | gold | 698,842 station-days, 688,432 feature rows (one per station-day with a next day), 23,114 station-months of data-quality summary |
+| Baselines | 196 stations scored. A linear model beats persistence at every station, by a median of 6 % (RMSE 2.63 against 2.80 °C) |
 | Databricks job | 36.9 min for the full load, 3.3 min for a run with nothing new |
 | Check against the thesis | On days with all 24 hours, Nuuksio's rebuilt daily maximum and minimum are identical to the thesis data on 99.9 % of days, and never more than 0.2 °C off |
 
@@ -227,6 +229,34 @@ python -m fmi_lakehouse.transforms.gold.dq --silver data/delta/silver --target d
 - **Lowest coverage** (network-121 stations with at least 5 years of data): island and lighthouse stations such as Kokkola Santahaka and Liperi Tuiskavanluoto (both 82.9 %, with 19 silent months).
 - **Most flags** (stations with at least a year of data): fell-top stations such as Muonio Laukukero (8.9 % of hours flagged) and Enontekiö Kilpisjärvi Saana (8.6 %). The median such station has 0.7 % of its hours flagged.
 
+## Gold: per-station baselines
+
+`gold_baselines` scores two simple predictions of the next day's highest temperature at each station on the test split (from 2024-06-30), "the thesis baseline at scale":
+- **Persistence:** tomorrow's high equals today's.
+- **Linear regression** (ordinary least squares) on the thesis inputs from `gold_features`: lowest, mean and highest temperature, and the day of the year. It's fitted per station on the training split only.
+  - Precipitation is added for stations that report it on at least 95 % of their training days (103 of 196).
+  - Neither model needs tuning, so the validation split isn't used.
+  - A station needs a year of training days and 90 test days to be scored.
+
+```bash
+python -m fmi_lakehouse.transforms.gold.baselines --features data/delta/gold_features --target data/delta/gold_baselines
+```
+
+On Databricks the job's `gold_baselines` task also logs each build as an MLflow run, with the summary metrics, the settings, and the per-station table as a CSV. Locally that's skipped unless MLflow is installed.
+
+| | Persistence RMSE | Linear RMSE | Skill (share of persistence's error removed) |
+|---|---|---|---|
+| Median over 196 stations | 2.80 °C | 2.63 °C | 6.3 % (4.5–9.6 %) |
+| Easiest: sea and island stations, e.g. Parainen Utö | 1.54 °C | 1.43 °C | 6.7 % |
+| Hardest: northern Lapland, e.g. Utsjoki Kevo | 4.15 °C | 3.95 °C | 4.9 % |
+| Espoo Nuuksio (the thesis station) | 2.65 °C | 2.45 °C | 7.7 % |
+| Espoo Nuuksio in the thesis | 2.64 °C | 2.31 °C | |
+
+**Comparison with the thesis.**
+- **Persistence:** it uses only the daily high, which matches FMI's, so it agrees with the thesis.
+- **Linear model:** it scores worse than in the thesis (2.45 against 2.31 °C). That's expected: the thesis's mean temperature and precipitation overlapped the target's time window, and these inputs don't (see the feature table section).
+- **Sanity check against the thesis data:** a linear model on the thesis data itself reproduces its 2.31 °C (see the Nuuksio check).
+
 ## Nuuksio check against the thesis
 
 `tests/test_nuuksio.py` rebuilds Espoo Nuuksio's daily values from its hourly data and compares them with the thesis dataset (`nuuksio_daily_clean.csv`, 3,653 days of FMI's daily values), column by column, over 2016–2025. Both are committed as fixtures, so the check runs in CI. Its tolerances are the differences found:
@@ -251,10 +281,10 @@ Where the differences come from:
 
 ## Databricks job
 
-The same code runs on Databricks Free Edition as one Lakeflow job with five tasks on serverless compute. It's deployed from the repo with a Databricks Asset Bundle (`databricks.yml`, `resources/`): the package is built as a wheel, and each task runs one of its commands (`fmi-bronze`, `fmi-silver`, `fmi-gold-daily`, `fmi-gold-dq`, `fmi-gold-features`).
+The same code runs on Databricks Free Edition as one Lakeflow job with six tasks on serverless compute. It's deployed from the repo with a Databricks Asset Bundle (`databricks.yml`, `resources/`): the package is built as a wheel, and each task runs one of its commands (`fmi-bronze`, `fmi-silver`, `fmi-gold-daily`, `fmi-gold-dq`, `fmi-gold-features`, `fmi-gold-baselines`).
 
 ```
-bronze → silver ─┬→ gold_daily → gold_features
+bronze → silver ─┬→ gold_daily → gold_features → gold_baselines
                  └→ gold_dq
 ```
 
@@ -265,13 +295,15 @@ databricks bundle run fmi_pipeline                         # months=changed (def
 databricks bundle run fmi_pipeline --params months=all     # re-merge every month in silver
 ```
 
-- **Tables** are Unity Catalog managed Delta tables in `workspace.fmi_weather` (`bronze`, `silver`, `gold_daily`, `gold_features`, `gold_dq`). The raw files are read from the volume `/Volumes/workspace/fmi_weather/raw` (see "Upload to Databricks"). The catalog, schema and volume are bundle variables.
+- **Tables** are Unity Catalog managed Delta tables in `workspace.fmi_weather` (`bronze`, `silver`, `gold_daily`, `gold_features`, `gold_dq`, `gold_baselines`). The raw files are read from the volume `/Volumes/workspace/fmi_weather/raw` (see "Upload to Databricks"). The catalog, schema and volume are bundle variables.
 - **Incremental runs.**
   - Bronze skips months whose file is already loaded.
   - Silver merges only the months whose inputs changed since it last merged them, plus the month after each, because the quality flags look back one month. A month's inputs are its bronze source file and the station list, and their checksums are recorded per month in `silver_sources`.
   - The gold tables are rebuilt.
   - So a run after one new month merges about two months in silver, not 120.
 - **Schedule:** monthly, on the 3rd at 06:00 Helsinki time, after the new month has been downloaded and uploaded. The bundle's development target pauses the schedule.
+
+The screenshot is of the full load, which ran before the `gold_baselines` task was added.
 
 ![The full-load run in the Databricks job UI: bronze 15m 45s, silver 20m 21s, then gold_daily, gold_dq and gold_features in 20–24 s each, all succeeded](docs/images/databricks-job-run.png)
 

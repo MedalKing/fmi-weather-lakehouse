@@ -95,3 +95,18 @@ resources:
               - ${var.catalog}.${var.schema}.gold_daily
               - --target
               - ${var.catalog}.${var.schema}.gold_features
+
+        - task_key: gold_baselines
+          depends_on:
+            - task_key: gold_features
+          environment_key: default
+          python_wheel_task:
+            package_name: fmi_weather_lakehouse
+            entry_point: fmi-gold-baselines
+            parameters:
+              - --features
+              - ${var.catalog}.${var.schema}.gold_features
+              - --target
+              - ${var.catalog}.${var.schema}.gold_baselines
+              - --mlflow-experiment
+              - /Users/${workspace.current_user.userName}/fmi-weather-lakehouse-baselines
