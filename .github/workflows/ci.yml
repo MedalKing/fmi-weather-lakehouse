@@ -17,10 +17,9 @@ concurrency:
 jobs:
   test:
     name: test (${{ matrix.name }})
-    # ci-runner-01 in the homelab: a private repo would use up GitHub-hosted minutes.
-    # The repo has two runners there, so both legs run at once. Each job starts in a
-    # fresh runner container; setup-python/setup-java install into its tool cache.
-    runs-on: [self-hosted, linux, x64]
+    # GitHub-hosted: free for a public repository, and a fork's pull request never runs
+    # on a machine of ours.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -71,7 +70,7 @@ jobs:
       - name: Fetch the Delta JARs
         run: python -c "from fmi_lakehouse.spark import get_spark; get_spark().stop()"
 
-      # Three workers per job: both jobs run at once on ci-runner-01 (8 vCPU, 12 GB), and
-      # more Spark JVMs than that per job made the suite slower, not faster.
+      # Three workers, each with its own Spark session: on a 4-vCPU, 16 GB runner more
+      # Spark JVMs make the suite slower, not faster.
       - name: Test
         run: pytest -n 3

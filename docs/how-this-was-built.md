@@ -12,7 +12,7 @@ I built this project with AI coding agents. They did most of the typing; my work
   - a second model reviewed the pull requests;
   - every number in the documentation came from a real run;
   - nothing was merged until I said so.
-- **Environment:** the Databricks workspace, GitHub access, and the CI runner in my homelab.
+- **Environment:** the Databricks workspace, GitHub access, and a self-hosted CI runner while the repository was private.
 
 **The agents' part:**
 - Claude Opus 5.5 in Claude Code wrote most of the code, tests and documentation, ran the pipeline locally and on Databricks, and made the measurements behind the design notes.

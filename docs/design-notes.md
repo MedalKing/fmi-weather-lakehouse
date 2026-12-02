@@ -263,7 +263,7 @@ More stations need no code changes: ingest asks for all of Finland, and the stat
   - pandas stays below 3, because `pyspark.pandas` 4.2 doesn't import with pandas 3.1 (SPARK-61360).
   - Spark 4.2 doesn't support Python 3.15 or Java 27; a local test on Java 27 fails to start the JVM.
 - **First start:** Spark downloads the Delta Lake JARs from Maven Central.
-- **CI:** two jobs run side by side on a self-hosted runner, each with three pytest workers:
+- **CI:** two jobs run side by side on GitHub-hosted runners, each with three pytest workers:
   - Python 3.14 with Java 25, plus the lint (`ruff check`, `ruff format --check`);
   - Python 3.12 with Java 17, the versions Databricks serverless runs.
 - **Console scripts:** each transform also has one (`fmi-bronze`, `fmi-silver`, …), and the Databricks job runs them as wheel tasks.
