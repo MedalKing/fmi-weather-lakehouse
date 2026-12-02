@@ -1,0 +1,97 @@
+resources:
+  jobs:
+    fmi_pipeline:
+      name: fmi-weather-lakehouse pipeline
+      description: Raw FMI files in a UC volume -> bronze -> silver -> gold, on serverless.
+
+      parameters:
+        - name: months
+          # "changed": bronze loads new or changed files, silver merges the months whose
+          # inputs changed (and the month after each). "all" re-merges every month in
+          # silver; YYYY-MM or YYYY-MM:YYYY-MM limits both to those months.
+          default: changed
+
+      # New months are downloaded and uploaded once a month (fmi-upload). Bronze skips
+      # months already loaded, silver merges only changes, and gold is rebuilt.
+      schedule:
+        quartz_cron_expression: "0 0 6 3 * ?"
+        timezone_id: Europe/Helsinki
+
+      max_concurrent_runs: 1
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ../dist/*.whl
+
+      tasks:
+        - task_key: bronze
+          environment_key: default
+          python_wheel_task:
+            package_name: fmi_weather_lakehouse
+            entry_point: fmi-bronze
+            parameters:
+              - --raw
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}
+              - --target
+              - ${var.catalog}.${var.schema}.bronze
+              - --months
+              - "{{job.parameters.months}}"
+
+        - task_key: silver
+          depends_on:
+            - task_key: bronze
+          environment_key: default
+          python_wheel_task:
+            package_name: fmi_weather_lakehouse
+            entry_point: fmi-silver
+            parameters:
+              - --bronze
+              - ${var.catalog}.${var.schema}.bronze
+              - --stations
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/stations/network-121.csv
+              - --target
+              - ${var.catalog}.${var.schema}.silver
+              - --months
+              - "{{job.parameters.months}}"
+
+        - task_key: gold_daily
+          depends_on:
+            - task_key: silver
+          environment_key: default
+          python_wheel_task:
+            package_name: fmi_weather_lakehouse
+            entry_point: fmi-gold-daily
+            parameters:
+              - --silver
+              - ${var.catalog}.${var.schema}.silver
+              - --target
+              - ${var.catalog}.${var.schema}.gold_daily
+
+        - task_key: gold_dq
+          depends_on:
+            - task_key: silver
+          environment_key: default
+          python_wheel_task:
+            package_name: fmi_weather_lakehouse
+            entry_point: fmi-gold-dq
+            parameters:
+              - --silver
+              - ${var.catalog}.${var.schema}.silver
+              - --target
+              - ${var.catalog}.${var.schema}.gold_dq
+
+        - task_key: gold_features
+          depends_on:
+            - task_key: gold_daily
+          environment_key: default
+          python_wheel_task:
+            package_name: fmi_weather_lakehouse
+            entry_point: fmi-gold-features
+            parameters:
+              - --daily
+              - ${var.catalog}.${var.schema}.gold_daily
+              - --target
+              - ${var.catalog}.${var.schema}.gold_features

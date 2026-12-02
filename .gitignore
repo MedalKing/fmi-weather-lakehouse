@@ -227,3 +227,6 @@ spark-warehouse/
 metastore_db/
 derby.log
 /data/
+
+# Databricks Asset Bundle state
+.databricks/

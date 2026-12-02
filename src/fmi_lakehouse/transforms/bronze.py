@@ -255,14 +255,20 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--raw", type=Path, default=Path("data/raw"), help="raw data directory")
     parser.add_argument("--target", default="data/delta/bronze", help="Delta path or table name")
-    parser.add_argument("--months", help="YYYY-MM or YYYY-MM:YYYY-MM (default: all in manifest)")
+    parser.add_argument(
+        "--months",
+        help="YYYY-MM, YYYY-MM:YYYY-MM, or 'all' / 'changed' (default: all in the manifest)",
+    )
     parser.add_argument("--force", action="store_true", help="reload months already loaded")
     args = parser.parse_args(argv)
 
     from fmi_lakehouse.spark import get_spark
 
     spark = get_spark("fmi-bronze")
-    for row in manifest_months(args.raw, args.months):
+    # "changed" (the job's default, for silver) means all here: months already loaded
+    # from the same file are skipped anyway.
+    months = None if args.months in (None, "", "all", "changed") else args.months
+    for row in manifest_months(args.raw, months):
         count = load_month(spark, args.raw, row, args.target, force=args.force)
         if count is None:
             print(f"{row.partition}: already loaded, skipped")
