@@ -19,3 +19,5 @@ models:
   fmi_weather:
     staging:
       +materialized: view
+    marts:
+      +materialized: table
