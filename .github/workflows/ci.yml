@@ -74,3 +74,37 @@ jobs:
       # Spark JVMs make the suite slower, not faster.
       - name: Test
         run: pytest -n 3
+
+  # The dbt project (dbt/) parsed without Databricks: the profile reads only environment
+  # variables, so placeholders are enough. dbt compile and build need a warehouse
+  # connection, so they run on Databricks, not here.
+  dbt:
+    name: dbt parse
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: dbt
+    env:
+      DATABRICKS_HOST: https://placeholder.cloud.databricks.com
+      DATABRICKS_TOKEN: placeholder
+      DBT_DATABRICKS_HTTP_PATH: /sql/1.0/warehouses/placeholder
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: dbt/requirements.txt
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      # --warn-error: a deprecation or an unused config path fails the build.
+      - name: Parse
+        run: dbt --warn-error parse --profiles-dir .
+
+      - name: List models and tests
+        run: dbt ls --profiles-dir . --resource-type model test source

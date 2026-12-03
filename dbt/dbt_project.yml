@@ -1,0 +1,21 @@
+# dbt models on top of the gold tables that the PySpark pipeline builds. dbt reads those
+# tables as sources and adds summaries and tests; it doesn't rebuild the pipeline.
+name: fmi_weather
+version: "0.1.0"
+profile: fmi_weather
+require-dbt-version: [">=1.10.0", "<2.0.0"]
+
+model-paths: ["models"]
+test-paths: ["tests"]
+
+clean-targets: ["target", "dbt_packages", "logs"]
+
+vars:
+  # Where the pipeline writes its tables (databricks.yml: catalog and schema).
+  source_catalog: workspace
+  source_schema: fmi_weather
+
+models:
+  fmi_weather:
+    staging:
+      +materialized: view

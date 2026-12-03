@@ -1,0 +1,108 @@
+version: 2
+
+sources:
+  - name: fmi_gold
+    description: >-
+      The gold tables of the PySpark pipeline (src/fmi_lakehouse/transforms/gold), rebuilt
+      in full by the monthly Lakeflow job. dbt only reads them.
+    database: "{{ var('source_catalog') }}"
+    schema: "{{ var('source_schema') }}"
+    config:
+      # The job runs on the 3rd of each month, and gold_daily then ends on the 1st. Two
+      # missed runs in a row fail the check.
+      freshness:
+        warn_after: {count: 35, period: day}
+        error_after: {count: 65, period: day}
+      loaded_at_field: "cast(date as timestamp)"
+
+    tables:
+      - name: gold_daily
+        description: One row per station and day, computed the way FMI computes its daily values.
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [fmisid, date]
+        columns:
+          - name: fmisid
+            data_tests: [not_null]
+          - name: date
+            data_tests: [not_null]
+          - name: minmax_hours
+            description: Hours with both a maximum and a minimum temperature, out of 24.
+            data_tests:
+              - not_null
+              - within_range:
+                  arguments: {min_value: 0, max_value: 24}
+          - name: coverage_pct
+            data_tests:
+              - not_null
+              - within_range:
+                  arguments: {min_value: 0, max_value: 100}
+
+      - name: gold_features
+        description: Next-day temperature prediction inputs per station and day.
+        config:
+          freshness: null  # gold_daily's check covers the job
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [fmisid, date]
+        columns:
+          - name: fmisid
+            data_tests: [not_null]
+          - name: tmax_next_c
+            data_tests: [not_null]
+          - name: split
+            description: >-
+              Fixed dates shared by every station: train up to 2022-12-30, validation to
+              2024-06-29, test to 2025-12-30, and recent after that.
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: [train, validation, test, recent]
+
+      - name: gold_dq
+        description: Coverage and quality-flag counts per station and month.
+        config:
+          freshness: null  # no date column; gold_daily's check covers the job
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [fmisid, year, month]
+        columns:
+          - name: fmisid
+            data_tests: [not_null]
+          - name: month
+            data_tests:
+              - not_null
+              - within_range:
+                  arguments: {min_value: 1, max_value: 12}
+          - name: coverage_pct
+            data_tests:
+              - not_null
+              - within_range:
+                  arguments: {min_value: 0, max_value: 100}
+          - name: flagged_pct
+            description: Null for a month in which the station sent nothing.
+            data_tests:
+              - within_range:
+                  arguments: {min_value: 0, max_value: 100}
+
+      - name: gold_baselines
+        description: Persistence and linear-regression RMSE per station on the test split.
+        config:
+          freshness: null  # no date column; gold_daily's check covers the job
+        columns:
+          - name: fmisid
+            data_tests: [unique, not_null]
+          - name: rmse_persistence_c
+            data_tests:
+              - not_null
+              - within_range:
+                  arguments: {min_value: 0}
+          - name: rmse_linear_c
+            data_tests:
+              - not_null
+              - within_range:
+                  arguments: {min_value: 0}

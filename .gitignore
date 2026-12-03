@@ -230,3 +230,8 @@ derby.log
 
 # Databricks Asset Bundle state
 .databricks/
+
+# dbt (dbt/)
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
