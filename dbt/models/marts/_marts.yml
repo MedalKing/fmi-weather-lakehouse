@@ -1,0 +1,92 @@
+version: 2
+
+models:
+  - name: station_monthly
+    description: >-
+      Per station and month: temperatures from the days with at least 20 of 24 hours,
+      precipitation, and the month's coverage and flagged share from gold_dq. One row
+      for every station-month in gold_dq, so a silent month is a row with no values.
+      Days outside gold_dq's months (the partial first and last days of gold_daily)
+      are left out.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [fmisid, month_start]
+    columns:
+      - name: fmisid
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_fmi__daily')
+                field: fmisid
+      - name: month_start
+        data_tests: [not_null]
+      - name: minmax_days
+        description: Days whose maximum and minimum rest on at least 20 hours.
+        data_tests:
+          - not_null
+          - within_range:
+              arguments: {min_value: 0, max_value: 31}
+      - name: precip_total_mm
+        description: >-
+          Null unless every day of the month has a well-covered total, including for
+          stations without a rain gauge.
+        data_tests:
+          - within_range:
+              arguments: {min_value: 0}
+      - name: coverage_pct
+        data_tests:
+          - not_null
+          - within_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: flagged_pct
+        data_tests:
+          - within_range:
+              arguments: {min_value: 0, max_value: 100}
+
+  - name: station_dq_summary
+    description: Per station over its whole period in the data, coverage and flagged share.
+    columns:
+      - name: fmisid
+        data_tests: [unique, not_null]
+      - name: months
+        data_tests:
+          - not_null
+          - within_range:
+              arguments: {min_value: 1}
+      - name: coverage_pct
+        description: Share of the expected hours present, over the whole period.
+        data_tests:
+          - not_null
+          - within_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: flagged_pct
+        description: Share of the present hours with at least one QC flag.
+        data_tests:
+          - within_range:
+              arguments: {min_value: 0, max_value: 100}
+
+  - name: baseline_error_by_band
+    description: >-
+      Median next-day maximum-temperature RMSE of persistence and the linear model, by
+      latitude band. Bands are by station latitude; stations outside FMI's station list
+      have no coordinates and are "unknown".
+    columns:
+      - name: latitude_band
+        data_tests:
+          - unique
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['<62N', '62-64N', '64-66N', '66-68N', '>=68N', unknown]
+      - name: stations
+        data_tests:
+          - not_null
+          - within_range:
+              arguments: {min_value: 1}
+      - name: median_skill
+        description: Median share of persistence's error that the linear model removes.
+        data_tests:
+          - within_range:
+              arguments: {max_value: 1}
