@@ -40,7 +40,7 @@ flowchart LR
   - broadcast joins;
   - `applyInPandas` for per-station models.
 - **Databricks:** an Asset Bundle deploys an eight-task Lakeflow job on serverless compute that updates itself monthly, with Unity Catalog tables and volumes, and MLflow tracking.
-- **dbt on top:** six models and 71 data tests on the gold tables, run by the same job on a SQL warehouse ([below](#dbt-on-the-gold-tables)).
+- **dbt on top:** six models and 77 data tests on the gold tables, run by the same job on a SQL warehouse ([below](#dbt-on-the-gold-tables)).
 - **Decisions backed by measurement:**
   - the daily figures follow FMI's own definitions, which were found by comparison with FMI's data;
   - the thesis's input leak was measured and removed;
@@ -102,8 +102,8 @@ Each stage is a small, tested Python module with its own command. The [design no
 
 The same code runs on Databricks Free Edition as a Lakeflow job with eight tasks on serverless compute, and keeps itself up to date.
 - **Monthly update:** on the 3rd of each month, the first task fetches last month from FMI into a Unity Catalog volume. Bronze loads only the new file, silver merges only the changed months, the gold tables are rebuilt, and dbt builds and tests its models on top.
-- **Deployment:** it's deployed from the repo with a Databricks Asset Bundle ([databricks.yml](databricks.yml), [resources/](resources/)). The package is built as a wheel, and each task runs one of its commands.
-- **Tables:** Unity Catalog managed Delta tables in `workspace.fmi_weather`.
+- **Deployment:** it's deployed from the repo with a Databricks Asset Bundle ([databricks.yml](databricks.yml), [resources/](resources/)). The package is built as a wheel, and each of the first seven tasks runs one of its commands; the eighth runs the dbt project.
+- **Tables:** Unity Catalog managed Delta tables in `workspace.fmi_weather`, and the dbt models in `workspace.fmi_weather_dbt`.
 
 ```bash
 databricks bundle deploy -t prod         # builds the wheel and deploys the scheduled job
@@ -114,10 +114,10 @@ databricks bundle run -t prod fmi_pipeline
 
 | Run | Time |
 |---|---|
-| Full load, 2016–2025 (the screenshot; the ingest and baselines tasks came later) | 36.9 min |
+| Full load, 2016–2025 (the screenshot; the ingest, baselines and dbt tasks came later) | 36.9 min |
 | First self-update: fetched and loaded the 11 months January–November 2026 | 49 min (38.7 of them downloading) |
 | Nothing new, all seven tasks | 4.6 min (silver merges 0 of 131 months) |
-| Nothing new, all eight tasks with dbt (dev target) | 6.6 min, 1.0 of them dbt |
+| Nothing new, all eight tasks with dbt (dev target) | 6.9 min, 1.0 of them dbt |
 
 More in the [design notes](docs/design-notes.md#databricks-job).
 
@@ -129,10 +129,10 @@ A small dbt project in [`dbt/`](dbt/) reads the four gold tables as sources and 
   - `station_monthly`: temperatures, precipitation, coverage and flags per station-month;
   - `station_dq_summary`: data quality per station over its whole period;
   - `baseline_error_by_band`: the next-day prediction error by latitude band, from 2.34 °C (median, linear model) south of 62° N to 3.37 °C north of 68° N.
-- **Tests:** 71 data tests, generic and singular:
+- **Tests:** 77 data tests, generic and singular:
   - unique keys, relationships and ranges;
-  - a day's minimum is never above its maximum;
-  - a freshness check that fails if the monthly job stops.
+  - a day's minimum is never above its maximum.
+- **Freshness:** `dbt source freshness` warns when `gold_daily` is more than 35 days old, which means a monthly update is overdue, and fails after 65.
 - **Where it runs:** the job's last task runs it on the Serverless Starter Warehouse. CI parses it without credentials.
 
 ```bash

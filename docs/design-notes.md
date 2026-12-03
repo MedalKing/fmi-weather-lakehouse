@@ -210,7 +210,7 @@ Where the differences come from:
 | `stg_fmi__daily` | view | Whether each daily value rests on at least 20 of 24 hours, the limit `gold_features` uses |
 | `stg_fmi__dq` | view | The month as a date; silent months marked |
 | `stg_fmi__baselines` | view | A latitude band per station |
-| `station_monthly` | table | Per station-month: mean and extreme temperatures from the well-covered days, a precipitation total when every day has one, and the month's coverage and flagged share. 25,237 rows from 213 stations, 109 of them silent months |
+| `station_monthly` | table | Per station-month: mean and extreme temperatures from the well-covered days, a precipitation total when every day has one, and the month's coverage and flagged share. Over 2016 to November 2026 (131 months), 25,237 rows from 213 stations, 109 of them silent months |
 | `station_dq_summary` | table | Per station over its whole period: coverage, silent months, months below 90 %, flagged share |
 | `baseline_error_by_band` | table | Median RMSE of persistence and the linear model, and skill, by latitude band |
 
@@ -225,15 +225,15 @@ Where the differences come from:
 | 68° N and above | 16 | 3.57 °C | 3.37 °C | 5.4 % |
 | no coordinates | 30 | 2.80 °C | 2.65 °C | 6.4 % |
 
-**Tests.** 71 data tests:
+**Tests.** 77 data tests in `dbt build`:
 - **Generic:** unique keys, `not_null`, `accepted_values` (the feature split, the latitude bands), `relationships` between models, and ranges (hours 0–24, months 1–12, percentages 0–100, RMSE ≥ 0).
   - The multi-column unique key and the range test are two small generic tests in `dbt/tests/generic`, so the project has no package dependency.
 - **Singular:**
   - a day's minimum temperature is never above its maximum;
   - a month never has more hours present than expected;
-  - a station-month never has more days than the calendar month.
+  - a station-month never has more days than the calendar month, and a silent month has none.
 - **Warn-only:** the linear model's RMSE is not above persistence's at any station. That's true at all 196 stations today, but it's a finding about the data, not a rule. A station where it stops holding is worth a look, not a broken build.
-- **Freshness:** `gold_daily` warns after 35 days without a new day and errors after 65. The job runs on the 3rd of each month, so two missed runs in a row fail it.
+- **Freshness**, a separate command (`dbt source freshness`): `gold_daily` warns once its last day is more than 35 days old and errors after 65. The job runs on the 3rd of each month and brings it up to the 1st, so between runs it is at most 33 days old. A warning means a monthly update is overdue, and an error means about two are. The check runs wherever dbt runs: at the end of the job, and in any manual run. If the job itself stops, the job's own failure is the signal.
 
 **Cross-check.** Restricted to 2016–2025, `stg_fmi__dq` reproduces the figures in [Gold: data quality per station and month](#gold-data-quality-per-station-and-month):
 - 99.0 % of hours present over 23,114 station-months, 99 of them silent;
@@ -243,8 +243,8 @@ Where the differences come from:
 - **In the job:** the `dbt_build` task runs `dbt build` and then `dbt source freshness` after `gold_baselines` and `gold_dq`.
   - It runs on the Serverless Starter Warehouse, which the bundle looks up by name, so no warehouse ID is in the repo.
   - Databricks writes the dbt profile for that warehouse.
-  - In a dev-target run, `dbt build` passed 77 of 77 (6 models, 71 tests) in 15 s, and the task took 1.0 min including its environment.
-- **Locally:** `dbt/profiles.yml` reads only environment variables (`DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DBT_DATABRICKS_HTTP_PATH`). Against the same warehouse, `dbt build` took 32 s.
+  - In a dev-target run, `dbt build` passed 83 of 83 (6 models, 77 tests) in 16 s, and the task took 1.0 min including its environment.
+- **Locally:** `dbt/profiles.yml` reads only environment variables (`DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DBT_DATABRICKS_HTTP_PATH`). Against the same warehouse, `dbt build` took 31 s.
 - **Separate environment:** dbt is installed from `dbt/requirements.txt`, apart from the package's extras. dbt-databricks 1.13.1 requires `databricks-sdk<0.158` (the package pins 0.167.0) and `dbt-core<1.12.8`. The job gives the dbt task its own environment for the same reason.
 
 ```bash
@@ -287,7 +287,7 @@ databricks bundle run -t prod fmi_pipeline                 # months=changed (def
 databricks bundle run -t prod fmi_pipeline --params months=all   # re-merge every month in silver
 ```
 
-- **Tables** are Unity Catalog managed Delta tables in `workspace.fmi_weather` (`bronze`, `silver`, `gold_daily`, `gold_features`, `gold_dq`, `gold_baselines`). The raw files are read from the volume `/Volumes/workspace/fmi_weather/raw` (see [Upload to Databricks](#upload-to-databricks)). The catalog, schema and volume are bundle variables.
+- **Tables** are Unity Catalog managed Delta tables in `workspace.fmi_weather` (`bronze`, `silver`, `gold_daily`, `gold_features`, `gold_dq`, `gold_baselines`). The dbt models are in `workspace.fmi_weather_dbt`. The raw files are read from the volume `/Volumes/workspace/fmi_weather/raw` (see [Upload to Databricks](#upload-to-databricks)). The catalog, schema and volume are bundle variables.
 - **Incremental runs.**
   - Bronze skips months whose file is already loaded.
   - Silver merges only the months whose inputs changed since it last merged them, plus the month after each, because the quality flags look back one month. A month's inputs are its bronze source file and the station list, and their checksums are recorded per month in `silver_sources`.
@@ -295,7 +295,7 @@ databricks bundle run -t prod fmi_pipeline --params months=all   # re-merge ever
   - So a run after one new month merges about two months in silver, not 120.
 - **Schedule:** monthly, on the 3rd at 06:00 Helsinki time; the ingest task fetches the month that just ended. Live in the `prod` target, paused in `dev`.
 
-The screenshot is of the full load, which ran before the `ingest` and `gold_baselines` tasks were added.
+The screenshot is of the full load, which ran before the `ingest`, `gold_baselines` and `dbt_build` tasks were added.
 
 ![The full-load run in the Databricks job UI: bronze 15m 45s, silver 20m 21s, then gold_daily, gold_dq and gold_features in 20–24 s each, all succeeded](images/databricks-job-run.png)
 
@@ -312,7 +312,7 @@ The screenshot is of the full load, which ran before the `ingest` and `gold_base
 
 Two months (2025-06 and 2025-07) were loaded by a test run just before, so bronze and silver did 118 months in this run; the counts are the tables' totals. Every count equals the local build's. On serverless, bronze took about 8 s per month, against about 30 s locally.
 
-**Re-runs.** Before the baselines task was added, a run with nothing new took 3.3 min; with it, 5.6 min; with the ingest task too and 131 months, 4.6 min; with the dbt task too (on the dev target), 6.6 min, of which dbt took 1.0 min and bronze 3.1 (serverless timings vary by a minute or so). In the 3.3-minute run: bronze checks the 120 checksums in 2.2 min, silver finds 0 of 120 months to merge, and the gold tables are rebuilt in under half a minute each. The first run after `silver_sources` was introduced had no checksums recorded yet. It re-checked all 120 months, found no changes in any of them, and recorded them, taking 18.3 min once.
+**Re-runs.** Before the baselines task was added, a run with nothing new took 3.3 min; with it, 5.6 min; with the ingest task too and 131 months, 4.6 min; with the dbt task too (on the dev target), 6.9 min, of which dbt took 1.0 min and bronze 3.3 (serverless timings vary by a minute or so). In the 3.3-minute run: bronze checks the 120 checksums in 2.2 min, silver finds 0 of 120 months to merge, and the gold tables are rebuilt in under half a minute each. The first run after `silver_sources` was introduced had no checksums recorded yet. It re-checked all 120 months, found no changes in any of them, and recorded them, taking 18.3 min once.
 
 ## Scaling up
 
