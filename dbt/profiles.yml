@@ -1,0 +1,17 @@
+# Connection to a Databricks SQL warehouse. Only environment variables, no credentials:
+#   DATABRICKS_HOST            https://<workspace>.cloud.databricks.com
+#   DATABRICKS_TOKEN           a personal access token
+#   DBT_DATABRICKS_HTTP_PATH   the warehouse's HTTP path, /sql/1.0/warehouses/<id>
+# Run dbt from this folder, or pass --profiles-dir dbt.
+fmi_weather:
+  target: databricks
+  outputs:
+    databricks:
+      type: databricks
+      host: "{{ env_var('DATABRICKS_HOST') | replace('https://', '') | trim('/') }}"
+      http_path: "{{ env_var('DBT_DATABRICKS_HTTP_PATH') }}"
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      catalog: "{{ env_var('DBT_CATALOG', 'workspace') }}"
+      # The models go in their own schema, next to the pipeline's tables, not in it.
+      schema: "{{ env_var('DBT_SCHEMA', 'fmi_weather_dbt') }}"
+      threads: 4

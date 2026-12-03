@@ -1,0 +1,5 @@
+# dbt for the models on top of the gold tables (dbt/). Kept out of pyproject.toml:
+# dbt-databricks 1.13.1 requires databricks-sdk<0.158, and the package pins 0.167.0.
+# dbt-databricks 1.13.1 also requires dbt-core<1.12.8.
+dbt-core==1.12.7
+dbt-databricks==1.13.1

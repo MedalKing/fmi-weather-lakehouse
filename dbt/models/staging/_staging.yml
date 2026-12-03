@@ -1,0 +1,70 @@
+version: 2
+
+models:
+  - name: stg_fmi__daily
+    description: gold_daily with flags for days whose values rest on at least 20 of 24 hours.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [fmisid, date]
+    columns:
+      - name: fmisid
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_fmi__dq')
+                field: fmisid
+      - name: date
+        data_tests: [not_null]
+      - name: month
+        data_tests:
+          - not_null
+          - within_range:
+              arguments: {min_value: 1, max_value: 12}
+      - name: minmax_well_covered
+        description: At least 20 hours with both a maximum and a minimum, and both values present.
+        data_tests: [not_null]
+      - name: tavg_well_covered
+        data_tests: [not_null]
+      - name: precip_well_covered
+        description: False for stations without a rain gauge.
+        data_tests: [not_null]
+
+  - name: stg_fmi__dq
+    description: gold_dq with the month as a date and silent months marked.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [fmisid, month_start]
+    columns:
+      - name: fmisid
+        data_tests: [not_null]
+      - name: month_start
+        data_tests: [not_null]
+      - name: municipality
+        description: FMI's "region"; null for stations outside the station list.
+      - name: is_silent
+        description: The station sent nothing that month (0 % coverage).
+        data_tests: [not_null]
+
+  - name: stg_fmi__baselines
+    description: gold_baselines with a latitude band.
+    columns:
+      - name: fmisid
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_fmi__daily')
+                field: fmisid
+      - name: latitude_band
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['<62N', '62-64N', '64-66N', '66-68N', '>=68N', unknown]
+      - name: linear_better
+        description: The linear model's RMSE is below persistence's.
+        data_tests: [not_null]
