@@ -10,10 +10,14 @@ bundle:
 include:
   - resources/*.yml
 
-# The job runs the wheel; the workspace copy of the repo doesn't need tests or fixtures.
+# The job runs the wheel; the workspace copy of the repo doesn't need the Python tests or
+# fixtures. These patterns match at any depth (a leading "/" doesn't anchor them), so they
+# name what's in tests/ rather than the folder: dbt/tests, the dbt project's SQL tests,
+# must still be synced for the dbt task.
 sync:
   exclude:
-    - tests/**
+    - tests/*.py
+    - tests/fixtures/**
     - scripts/**
 
 artifacts:
@@ -32,6 +36,13 @@ variables:
   volume:
     description: Volume with the raw files and manifest (fmi-upload)
     default: raw
+  dbt_schema:
+    description: Schema for the dbt models (dbt/), next to the pipeline's
+    default: fmi_weather_dbt
+  warehouse_id:
+    description: SQL warehouse the dbt task runs on, looked up by name
+    lookup:
+      warehouse: Serverless Starter Warehouse
 
 targets:
   dev:

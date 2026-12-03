@@ -4,7 +4,7 @@ resources:
       name: fmi-weather-lakehouse pipeline
       description: >-
         Fetches the new months from FMI into a UC volume, then bronze -> silver -> gold,
-        on serverless.
+        on serverless, and the dbt models and tests on top of gold.
 
       parameters:
         - name: months
@@ -37,6 +37,12 @@ resources:
             dependencies:
               - ../dist/*.whl
               - databricks-sdk==0.167.0
+        # dbt has its own environment too: dbt-databricks needs an older databricks-sdk.
+        - environment_key: dbt
+          spec:
+            environment_version: "4"
+            dependencies:
+              - -r ${workspace.file_path}/dbt/requirements.txt
 
       tasks:
         - task_key: ingest
@@ -133,3 +139,20 @@ resources:
               - ${var.catalog}.${var.schema}.gold_baselines
               - --mlflow-experiment
               - /Users/${workspace.current_user.userName}/fmi-weather-lakehouse-baselines
+
+        # The dbt project (dbt/) on the SQL warehouse, once every gold table is rebuilt.
+        # Databricks writes the dbt profile for the warehouse, catalog and schema below,
+        # so dbt/profiles.yml (for local runs) isn't used here.
+        - task_key: dbt_build
+          depends_on:
+            - task_key: gold_baselines
+            - task_key: gold_dq
+          environment_key: dbt
+          dbt_task:
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: ${var.dbt_schema}
+            commands:
+              - "dbt build --vars '{source_catalog: ${var.catalog}, source_schema: ${var.schema}}'"
+              - "dbt source freshness --vars '{source_catalog: ${var.catalog}, source_schema: ${var.schema}}'"
