@@ -7,17 +7,18 @@ sources:
       in full by the monthly Lakeflow job. dbt only reads them.
     database: "{{ var('source_catalog') }}"
     schema: "{{ var('source_schema') }}"
-    config:
-      # The job runs on the 3rd of each month, and gold_daily then ends on the 1st. Two
-      # missed runs in a row fail the check.
-      freshness:
-        warn_after: {count: 35, period: day}
-        error_after: {count: 65, period: day}
-      loaded_at_field: "cast(date as timestamp)"
 
     tables:
       - name: gold_daily
         description: One row per station and day, computed the way FMI computes its daily values.
+        config:
+          # The job runs on the 3rd of each month and brings gold_daily up to the 1st, so
+          # between runs it is at most 33 days old (1 January to 3 February). It warns
+          # once a monthly update is overdue and errors once about two are.
+          freshness:
+            warn_after: {count: 35, period: day}
+            error_after: {count: 65, period: day}
+          loaded_at_field: "cast(date as timestamp)"
         data_tests:
           - unique_combination:
               arguments:
@@ -33,6 +34,16 @@ sources:
               - not_null
               - within_range:
                   arguments: {min_value: 0, max_value: 24}
+          - name: tavg_hours
+            data_tests:
+              - not_null
+              - within_range:
+                  arguments: {min_value: 0, max_value: 24}
+          - name: precip_hours
+            data_tests:
+              - not_null
+              - within_range:
+                  arguments: {min_value: 0, max_value: 24}
           - name: coverage_pct
             data_tests:
               - not_null
@@ -41,14 +52,14 @@ sources:
 
       - name: gold_features
         description: Next-day temperature prediction inputs per station and day.
-        config:
-          freshness: null  # gold_daily's check covers the job
         data_tests:
           - unique_combination:
               arguments:
                 columns: [fmisid, date]
         columns:
           - name: fmisid
+            data_tests: [not_null]
+          - name: date
             data_tests: [not_null]
           - name: tmax_next_c
             data_tests: [not_null]
@@ -64,14 +75,14 @@ sources:
 
       - name: gold_dq
         description: Coverage and quality-flag counts per station and month.
-        config:
-          freshness: null  # no date column; gold_daily's check covers the job
         data_tests:
           - unique_combination:
               arguments:
                 columns: [fmisid, year, month]
         columns:
           - name: fmisid
+            data_tests: [not_null]
+          - name: year
             data_tests: [not_null]
           - name: month
             data_tests:
@@ -91,8 +102,6 @@ sources:
 
       - name: gold_baselines
         description: Persistence and linear-regression RMSE per station on the test split.
-        config:
-          freshness: null  # no date column; gold_daily's check covers the job
         columns:
           - name: fmisid
             data_tests: [unique, not_null]
