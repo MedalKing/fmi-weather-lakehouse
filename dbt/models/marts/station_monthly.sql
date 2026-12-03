@@ -1,12 +1,14 @@
 -- One row per station and month: the month's temperatures and precipitation from the
 -- well-covered days in gold_daily, next to the month's coverage and flags from gold_dq.
--- Every station-month in gold_dq has a row, silent months included.
+-- Every station-month in gold_dq has a row, silent months included. A silent month gets
+-- no days: gold_daily's windows run a few hours past midnight UTC, so the neighbouring
+-- months' hours can put a day without its own data on its first or last day.
 
 with days as (
 
     select
         fmisid,
-        make_date(year(date), month(date), 1) as month_start,
+        make_date(year, month, 1) as month_start,
         count(*) as days_in_data,
         count_if(minmax_well_covered) as minmax_days,
         avg(case when minmax_well_covered then tmax_c end) as tmax_mean_c,
@@ -49,3 +51,4 @@ from {{ ref('stg_fmi__dq') }} as dq
 left join days
     on days.fmisid = dq.fmisid
     and days.month_start = dq.month_start
+    and not dq.is_silent
