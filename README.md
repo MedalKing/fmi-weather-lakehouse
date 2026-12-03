@@ -117,7 +117,7 @@ databricks bundle run -t prod fmi_pipeline
 | Full load, 2016–2025 (the screenshot; the ingest, baselines and dbt tasks came later) | 36.9 min |
 | First self-update: fetched and loaded the 11 months January–November 2026 | 49 min (38.7 of them downloading) |
 | Nothing new, all seven tasks | 4.6 min (silver merges 0 of 131 months) |
-| Nothing new, all eight tasks with dbt (dev target) | 6.9 min, 1.0 of them dbt |
+| Nothing new, all eight tasks with dbt | 7.3 min, 1.4 of them dbt |
 
 More in the [design notes](docs/design-notes.md#databricks-job).
 

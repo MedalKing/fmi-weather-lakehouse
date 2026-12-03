@@ -243,7 +243,7 @@ Where the differences come from:
 - **In the job:** the `dbt_build` task runs `dbt build` and then `dbt source freshness` after `gold_baselines` and `gold_dq`.
   - It runs on the Serverless Starter Warehouse, which the bundle looks up by name, so no warehouse ID is in the repo.
   - Databricks writes the dbt profile for that warehouse.
-  - In a dev-target run, `dbt build` passed 83 of 83 (6 models, 77 tests) in 16 s, and the task took 1.0 min including its environment.
+  - In the first prod run with it (2026-12-03), `dbt build` passed 83 of 83 (6 models, 77 tests) in 29 s, freshness passed, and the task took 1.4 min including its environment.
 - **Locally:** `dbt/profiles.yml` reads only environment variables (`DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DBT_DATABRICKS_HTTP_PATH`). Against the same warehouse, `dbt build` took 31 s.
 - **Separate environment:** dbt is installed from `dbt/requirements.txt`, apart from the package's extras. dbt-databricks 1.13.1 requires `databricks-sdk<0.158` (the package pins 0.167.0) and `dbt-core<1.12.8`. The job gives the dbt task its own environment for the same reason.
 
@@ -312,7 +312,7 @@ The screenshot is of the full load, which ran before the `ingest`, `gold_baselin
 
 Two months (2025-06 and 2025-07) were loaded by a test run just before, so bronze and silver did 118 months in this run; the counts are the tables' totals. Every count equals the local build's. On serverless, bronze took about 8 s per month, against about 30 s locally.
 
-**Re-runs.** Before the baselines task was added, a run with nothing new took 3.3 min; with it, 5.6 min; with the ingest task too and 131 months, 4.6 min; with the dbt task too (on the dev target), 6.9 min, of which dbt took 1.0 min and bronze 3.3 (serverless timings vary by a minute or so). In the 3.3-minute run: bronze checks the 120 checksums in 2.2 min, silver finds 0 of 120 months to merge, and the gold tables are rebuilt in under half a minute each. The first run after `silver_sources` was introduced had no checksums recorded yet. It re-checked all 120 months, found no changes in any of them, and recorded them, taking 18.3 min once.
+**Re-runs.** Before the baselines task was added, a run with nothing new took 3.3 min; with it, 5.6 min; with the ingest task too and 131 months, 4.6 min; with the dbt task too, 7.3 min, of which dbt took 1.4 min and bronze 3.2 (serverless timings vary by a minute or so). In the 3.3-minute run: bronze checks the 120 checksums in 2.2 min, silver finds 0 of 120 months to merge, and the gold tables are rebuilt in under half a minute each. The first run after `silver_sources` was introduced had no checksums recorded yet. It re-checked all 120 months, found no changes in any of them, and recorded them, taking 18.3 min once.
 
 ## Scaling up
 
