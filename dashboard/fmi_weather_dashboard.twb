@@ -1,0 +1,575 @@
+<?xml version='1.0' encoding='utf-8' ?>
+<workbook original-version='18.1' source-build='2026.3.2 (20263.26.1120.1648)' source-platform='win' version='18.1' locale='en_US' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <preferences>
+    <preference name='ui.encoding.shelf.height' value='24' />
+    <preference name='ui.shelf.height' value='26' />
+  </preferences>
+  <datasources>
+    <datasource caption='station_month_anomaly' inline='true' name='federated.0fmiweather0anomaly0000000' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='station_month_anomaly' name='textscan.0fmiweather0anomaly0000000'>
+            <connection class='textscan' directory="." filename='station_month_anomaly.csv' password='' server='' />
+          </named-connection>
+        </named-connections>
+        <relation connection='textscan.0fmiweather0anomaly0000000' name='station_month_anomaly.csv' table='[station_month_anomaly#csv]' type='table'>
+          <columns character-set='UTF-8' header='yes' locale='en_US' separator=','>
+              <column datatype='string' name='fmisid' ordinal='0' />
+              <column datatype='string' name='station_name' ordinal='1' />
+              <column datatype='string' name='municipality' ordinal='2' />
+              <column datatype='real' name='latitude' ordinal='3' />
+              <column datatype='real' name='longitude' ordinal='4' />
+              <column datatype='string' name='latitude_band' ordinal='5' />
+              <column datatype='date' name='month_start' ordinal='6' />
+              <column datatype='integer' name='year' ordinal='7' />
+              <column datatype='integer' name='month' ordinal='8' />
+              <column datatype='boolean' name='in_reference_period' ordinal='9' />
+              <column datatype='integer' name='days_in_month' ordinal='10' />
+              <column datatype='integer' name='tavg_days' ordinal='11' />
+              <column datatype='boolean' name='tavg_reliable' ordinal='12' />
+              <column datatype='real' name='tavg_mean_c' ordinal='13' />
+              <column datatype='real' name='reference_tavg_c' ordinal='14' />
+              <column datatype='integer' name='reference_years' ordinal='15' />
+              <column datatype='real' name='tavg_anomaly_c' ordinal='16' />
+              <column datatype='integer' name='hours_expected' ordinal='17' />
+              <column datatype='integer' name='hours_present' ordinal='18' />
+              <column datatype='integer' name='hours_flagged' ordinal='19' />
+              <column datatype='real' name='coverage_pct' ordinal='20' />
+              <column datatype='real' name='flagged_pct' ordinal='21' />
+              <column datatype='boolean' name='is_silent' ordinal='22' />
+          </columns>
+        </relation>
+      </connection>
+      <aliases enabled='yes' />
+      <column caption="FMISID" datatype='string' name='[fmisid]' role='dimension' type='nominal' />
+      <column caption="Station name" datatype='string' name='[station_name]' role='dimension' type='nominal' />
+      <column caption="Municipality" datatype='string' name='[municipality]' role='dimension' type='nominal' />
+      <column caption="Latitude" datatype='real' name='[latitude]' role='dimension' type='quantitative' semantic-role='[Geographical].[Latitude]' />
+      <column caption="Longitude" datatype='real' name='[longitude]' role='dimension' type='quantitative' semantic-role='[Geographical].[Longitude]' />
+      <column caption="Latitude band" datatype='string' name='[latitude_band]' role='dimension' type='nominal' />
+      <column caption="Month" datatype='date' name='[month_start]' role='dimension' type='ordinal' />
+      <column caption="Year" datatype='integer' name='[year]' role='dimension' type='ordinal' />
+      <column caption="Calendar month" datatype='integer' name='[month]' role='dimension' type='ordinal' />
+      <column datatype='boolean' name='[in_reference_period]' role='dimension' type='nominal' />
+      <column datatype='integer' name='[days_in_month]' role='measure' type='quantitative' />
+      <column datatype='integer' name='[tavg_days]' role='measure' type='quantitative' />
+      <column datatype='boolean' name='[tavg_reliable]' role='dimension' type='nominal' />
+      <column datatype='real' name='[tavg_mean_c]' role='measure' type='quantitative' />
+      <column datatype='real' name='[reference_tavg_c]' role='measure' type='quantitative' />
+      <column datatype='integer' name='[reference_years]' role='measure' type='quantitative' />
+      <column datatype='real' name='[tavg_anomaly_c]' role='measure' type='quantitative' />
+      <column datatype='integer' name='[hours_expected]' role='measure' type='quantitative' />
+      <column datatype='integer' name='[hours_present]' role='measure' type='quantitative' />
+      <column datatype='integer' name='[hours_flagged]' role='measure' type='quantitative' />
+      <column datatype='real' name='[coverage_pct]' role='measure' type='quantitative' />
+      <column datatype='real' name='[flagged_pct]' role='measure' type='quantitative' />
+      <column datatype='boolean' name='[is_silent]' role='dimension' type='nominal' />
+      <column caption="Anomaly °C" datatype='real' default-format='n+#,##0.0" °C";-#,##0.0" °C"' name='[Calculation_0000000000000001]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula="MEDIAN([tavg_anomaly_c])" />
+      </column>
+      <column caption="Flagged share" datatype='real' default-format="p0.00%" name='[Calculation_0000000000000002]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula="SUM([hours_flagged]) / SUM([hours_present])" />
+      </column>
+      <column caption="Coverage" datatype='real' default-format="p0.0%" name='[Calculation_0000000000000003]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula="SUM([hours_present]) / SUM([hours_expected])" />
+      </column>
+      <column caption="Months without anomaly" datatype='integer' default-format="n#,##0" name='[Calculation_0000000000000004]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula="SUM(IIF(ISNULL([tavg_anomaly_c]), 1, 0))" />
+      </column>
+      <column caption="Excluded share" datatype='real' default-format="p0.0%" name='[Calculation_0000000000000005]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula="[Calculation_0000000000000004] / COUNT([fmisid])" />
+      </column>
+      <column caption="Anomaly, 12-month mean" datatype='real' default-format='n+#,##0.0" °C";-#,##0.0" °C"' name='[Calculation_0000000000000006]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula="WINDOW_AVG([Calculation_0000000000000001], -11, 0)" />
+      </column>
+      <column caption="Station" datatype='string' name='[Calculation_0000000000000007]' role='dimension' type='nominal'>
+        <calculation class='tableau' formula='IFNULL([station_name], "FMISID " + [fmisid])' />
+      </column>
+      <extract count='-1' enabled='true' units='records'>
+        <connection access_mode='readonly' authentication='auth-none' author-locale='en_US' class='hyper' dbname="station_month_anomaly.hyper" default-settings='hyper' schema='Extract' sslmode='' tablename='Extract' username='tableau-internal-user'>
+          <relation name='Extract' table='[Extract].[Extract]' type='table' />
+          <refresh increment-key='' incremental-updates='false' />
+        </connection>
+      </extract>
+      <layout dim-ordering='alphabetic' dim-percentage='0.5' measure-ordering='alphabetic' measure-percentage='0.4' show-structure='true' />
+      <semantic-values>
+        <semantic-value key='[Country].[Name]' value='&quot;Finland&quot;' />
+      </semantic-values>
+      <filter class='categorical' column='[latitude_band]' filter-group='2'>
+        <groupfilter function='except' user:ui-domain='database' user:ui-enumeration='exclusive' user:ui-marker='enumerate'>
+          <groupfilter function='level-members' level='[latitude_band]' />
+          <groupfilter function='member' level='[latitude_band]' member='&quot;unknown&quot;' />
+        </groupfilter>
+      </filter>
+    </datasource>
+  </datasources>
+  <mapsources>
+    <mapsource name='Tableau' />
+  </mapsources>
+  <shared-views>
+    <shared-view name='federated.0fmiweather0anomaly0000000'>
+      <datasources>
+        <datasource caption='station_month_anomaly' name='federated.0fmiweather0anomaly0000000' />
+      </datasources>
+      <datasource-dependencies datasource='federated.0fmiweather0anomaly0000000'>
+          <column caption='Year' datatype='integer' name='[year]' role='dimension' type='ordinal' />
+          <column datatype='string' name='[latitude_band]' role='dimension' type='nominal' />
+            <column-instance column='[year]' derivation='None' name='[none:year:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[latitude_band]' derivation='None' name='[none:latitude_band:nk]' pivot='key' type='nominal' />
+      </datasource-dependencies>
+      <filter class='quantitative' column='[federated.0fmiweather0anomaly0000000].[none:year:qk]' included-values='in-range' />
+      <filter class='categorical' column='[federated.0fmiweather0anomaly0000000].[none:latitude_band:nk]'>
+        <groupfilter function='level-members' level='[none:latitude_band:nk]' user:ui-enumeration='all' user:ui-marker='enumerate' />
+      </filter>
+    </shared-view>
+  </shared-views>
+  <actions>
+    <action caption='Filter the charts by the selected stations' name='[Action1_0000000000000001]'>
+      <activation auto-clear='true' type='on-select' />
+      <source dashboard="FMI weather dashboard" type='sheet' worksheet='Map' />
+      <command command='tsc:tsl-filter'>
+        <param name='exclude' value='Map' />
+        <param name='special-fields' value='all' />
+        <param name='target' value="FMI weather dashboard" />
+      </command>
+    </action>
+  </actions>
+  <worksheets>
+    <worksheet name="Map">
+  <layout-options>
+    <title>
+      <formatted-text>
+        <run bold='true' fontsize='11'>Median anomaly by station</run>
+      </formatted-text>
+    </title>
+  </layout-options>
+      <table>
+        <view>
+          <datasources>
+            <datasource caption='station_month_anomaly' name='federated.0fmiweather0anomaly0000000' />
+          </datasources>
+          <mapsources>
+            <mapsource name='Tableau' />
+          </mapsources>
+        <datasource-dependencies datasource='federated.0fmiweather0anomaly0000000'>
+          <column caption="FMISID" datatype='string' name='[fmisid]' role='dimension' type='nominal' />
+          <column caption="Station name" datatype='string' name='[station_name]' role='dimension' type='nominal' />
+          <column caption="Municipality" datatype='string' name='[municipality]' role='dimension' type='nominal' />
+          <column caption="Latitude" datatype='real' name='[latitude]' role='dimension' type='quantitative' semantic-role='[Geographical].[Latitude]' />
+          <column caption="Longitude" datatype='real' name='[longitude]' role='dimension' type='quantitative' semantic-role='[Geographical].[Longitude]' />
+          <column caption="Latitude band" datatype='string' name='[latitude_band]' role='dimension' type='nominal' />
+          <column caption="Month" datatype='date' name='[month_start]' role='dimension' type='ordinal' />
+          <column caption="Year" datatype='integer' name='[year]' role='dimension' type='ordinal' />
+          <column caption="Calendar month" datatype='integer' name='[month]' role='dimension' type='ordinal' />
+          <column datatype='boolean' name='[in_reference_period]' role='dimension' type='nominal' />
+          <column datatype='integer' name='[days_in_month]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[tavg_days]' role='measure' type='quantitative' />
+          <column datatype='boolean' name='[tavg_reliable]' role='dimension' type='nominal' />
+          <column datatype='real' name='[tavg_mean_c]' role='measure' type='quantitative' />
+          <column datatype='real' name='[reference_tavg_c]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[reference_years]' role='measure' type='quantitative' />
+          <column datatype='real' name='[tavg_anomaly_c]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[hours_expected]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[hours_present]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[hours_flagged]' role='measure' type='quantitative' />
+          <column datatype='real' name='[coverage_pct]' role='measure' type='quantitative' />
+          <column datatype='real' name='[flagged_pct]' role='measure' type='quantitative' />
+          <column datatype='boolean' name='[is_silent]' role='dimension' type='nominal' />
+          <column caption="Anomaly °C" datatype='real' default-format='n+#,##0.0" °C";-#,##0.0" °C"' name='[Calculation_0000000000000001]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="MEDIAN([tavg_anomaly_c])" />
+          </column>
+          <column caption="Flagged share" datatype='real' default-format="p0.00%" name='[Calculation_0000000000000002]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="SUM([hours_flagged]) / SUM([hours_present])" />
+          </column>
+          <column caption="Coverage" datatype='real' default-format="p0.0%" name='[Calculation_0000000000000003]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="SUM([hours_present]) / SUM([hours_expected])" />
+          </column>
+          <column caption="Months without anomaly" datatype='integer' default-format="n#,##0" name='[Calculation_0000000000000004]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="SUM(IIF(ISNULL([tavg_anomaly_c]), 1, 0))" />
+          </column>
+          <column caption="Excluded share" datatype='real' default-format="p0.0%" name='[Calculation_0000000000000005]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="[Calculation_0000000000000004] / COUNT([fmisid])" />
+          </column>
+          <column caption="Anomaly, 12-month mean" datatype='real' default-format='n+#,##0.0" °C";-#,##0.0" °C"' name='[Calculation_0000000000000006]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="WINDOW_AVG([Calculation_0000000000000001], -11, 0)" />
+          </column>
+          <column caption="Station" datatype='string' name='[Calculation_0000000000000007]' role='dimension' type='nominal'>
+            <calculation class='tableau' formula='IFNULL([station_name], "FMISID " + [fmisid])' />
+          </column>
+            <column-instance column='[latitude]' derivation='None' name='[none:latitude:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[longitude]' derivation='None' name='[none:longitude:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[fmisid]' derivation='None' name='[none:fmisid:nk]' pivot='key' type='nominal' />
+            <column-instance column='[Calculation_0000000000000007]' derivation='None' name='[none:Calculation_0000000000000007:nk]' pivot='key' type='nominal' />
+            <column-instance column='[municipality]' derivation='Attribute' name='[attr:municipality:nk]' pivot='key' type='nominal' />
+            <column-instance column='[Calculation_0000000000000001]' derivation='User' name='[usr:Calculation_0000000000000001:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[Calculation_0000000000000002]' derivation='User' name='[usr:Calculation_0000000000000002:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[Calculation_0000000000000004]' derivation='User' name='[usr:Calculation_0000000000000004:qk]' pivot='key' type='quantitative' />
+        </datasource-dependencies>
+          <aggregation value='true' />
+        </view>
+        <style>
+          <style-rule element='mark'>
+            <encoding attr='color' field='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000001:qk]' max='6.0' min='-6.0' palette='orange_blue_diverging_10_0' reverse='true' type='interpolated' />
+          </style-rule>
+        </style>
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Circle' />
+            <encodings>
+              <color column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000001:qk]' />
+              <lod column='[federated.0fmiweather0anomaly0000000].[none:fmisid:nk]' />
+              <lod column='[federated.0fmiweather0anomaly0000000].[none:Calculation_0000000000000007:nk]' />
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[attr:municipality:nk]' />
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000002:qk]' />
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000004:qk]' />
+            </encodings>
+            <customized-tooltip>
+              <formatted-text>
+                <run bold='true'>&lt;[federated.0fmiweather0anomaly0000000].[none:Calculation_0000000000000007:nk]&gt;</run>
+                <run>, &lt;[federated.0fmiweather0anomaly0000000].[attr:municipality:nk]&gt;&#10;Median anomaly: </run>
+                <run bold='true'>&lt;[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000001:qk]&gt;</run>
+                <run>&#10;Flagged hours: &lt;[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000002:qk]&gt;&#10;Months without anomaly: &lt;[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000004:qk]&gt;</run>
+              </formatted-text>
+            </customized-tooltip>
+            <style>
+              <style-rule element='mark'>
+                <format attr='size' value='0.6' />
+                <format attr='mark-color' value='#ffffff' />
+                <format attr='stroke-color' value='#5c5c5c' />
+                <format attr='has-stroke' value='true' />
+              </style-rule>
+            </style>
+          </pane>
+        </panes>
+        <rows>[federated.0fmiweather0anomaly0000000].[none:latitude:qk]</rows>
+        <cols>[federated.0fmiweather0anomaly0000000].[none:longitude:qk]</cols>
+      </table>
+    </worksheet>
+    <worksheet name="Anomaly over time">
+  <layout-options>
+    <title>
+      <formatted-text>
+        <run bold='true' fontsize='11'>Monthly temperature anomaly, median over stations</run>
+      </formatted-text>
+    </title>
+  </layout-options>
+      <table>
+        <view>
+          <datasources>
+            <datasource caption='station_month_anomaly' name='federated.0fmiweather0anomaly0000000' />
+          </datasources>
+        <datasource-dependencies datasource='federated.0fmiweather0anomaly0000000'>
+          <column caption="FMISID" datatype='string' name='[fmisid]' role='dimension' type='nominal' />
+          <column caption="Station name" datatype='string' name='[station_name]' role='dimension' type='nominal' />
+          <column caption="Municipality" datatype='string' name='[municipality]' role='dimension' type='nominal' />
+          <column caption="Latitude" datatype='real' name='[latitude]' role='dimension' type='quantitative' semantic-role='[Geographical].[Latitude]' />
+          <column caption="Longitude" datatype='real' name='[longitude]' role='dimension' type='quantitative' semantic-role='[Geographical].[Longitude]' />
+          <column caption="Latitude band" datatype='string' name='[latitude_band]' role='dimension' type='nominal' />
+          <column caption="Month" datatype='date' name='[month_start]' role='dimension' type='ordinal' />
+          <column caption="Year" datatype='integer' name='[year]' role='dimension' type='ordinal' />
+          <column caption="Calendar month" datatype='integer' name='[month]' role='dimension' type='ordinal' />
+          <column datatype='boolean' name='[in_reference_period]' role='dimension' type='nominal' />
+          <column datatype='integer' name='[days_in_month]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[tavg_days]' role='measure' type='quantitative' />
+          <column datatype='boolean' name='[tavg_reliable]' role='dimension' type='nominal' />
+          <column datatype='real' name='[tavg_mean_c]' role='measure' type='quantitative' />
+          <column datatype='real' name='[reference_tavg_c]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[reference_years]' role='measure' type='quantitative' />
+          <column datatype='real' name='[tavg_anomaly_c]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[hours_expected]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[hours_present]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[hours_flagged]' role='measure' type='quantitative' />
+          <column datatype='real' name='[coverage_pct]' role='measure' type='quantitative' />
+          <column datatype='real' name='[flagged_pct]' role='measure' type='quantitative' />
+          <column datatype='boolean' name='[is_silent]' role='dimension' type='nominal' />
+          <column caption="Anomaly °C" datatype='real' default-format='n+#,##0.0" °C";-#,##0.0" °C"' name='[Calculation_0000000000000001]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="MEDIAN([tavg_anomaly_c])" />
+          </column>
+          <column caption="Flagged share" datatype='real' default-format="p0.00%" name='[Calculation_0000000000000002]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="SUM([hours_flagged]) / SUM([hours_present])" />
+          </column>
+          <column caption="Coverage" datatype='real' default-format="p0.0%" name='[Calculation_0000000000000003]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="SUM([hours_present]) / SUM([hours_expected])" />
+          </column>
+          <column caption="Months without anomaly" datatype='integer' default-format="n#,##0" name='[Calculation_0000000000000004]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="SUM(IIF(ISNULL([tavg_anomaly_c]), 1, 0))" />
+          </column>
+          <column caption="Excluded share" datatype='real' default-format="p0.0%" name='[Calculation_0000000000000005]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="[Calculation_0000000000000004] / COUNT([fmisid])" />
+          </column>
+          <column caption="Anomaly, 12-month mean" datatype='real' default-format='n+#,##0.0" °C";-#,##0.0" °C"' name='[Calculation_0000000000000006]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="WINDOW_AVG([Calculation_0000000000000001], -11, 0)" />
+          </column>
+          <column caption="Station" datatype='string' name='[Calculation_0000000000000007]' role='dimension' type='nominal'>
+            <calculation class='tableau' formula='IFNULL([station_name], "FMISID " + [fmisid])' />
+          </column>
+            <column-instance column='[month_start]' derivation='Month-Trunc' name='[tmn:month_start:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[Calculation_0000000000000001]' derivation='User' name='[usr:Calculation_0000000000000001:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[Calculation_0000000000000006]' derivation='User' name='[usr:Calculation_0000000000000006:qk]' pivot='key' type='quantitative'>
+              <table-calc ordering-field='[federated.0fmiweather0anomaly0000000].[tmn:month_start:qk]' ordering-type='Field' />
+            </column-instance>
+        </datasource-dependencies>
+          <aggregation value='true' />
+        </view>
+        <style>
+          <style-rule element='mark'>
+            <encoding attr='color' field='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000001:qk]' max='6.0' min='-6.0' palette='orange_blue_diverging_10_0' reverse='true' type='interpolated' />
+          </style-rule>
+          <style-rule element='axis'>
+            <encoding attr='space' class='0' field='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000006:qk]' field-type='quantitative' fold='true' scope='rows' synchronized='true' type='space' />
+            <format attr='display' class='0' field='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000006:qk]' value='false' />
+            <format attr='title' class='0' field='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000001:qk]' value='Anomaly (°C)' />
+            <format attr='title' class='0' field='[federated.0fmiweather0anomaly0000000].[tmn:month_start:qk]' value='' />
+          </style-rule>
+        </style>
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            <encodings>
+            </encodings>
+          </pane>
+          <pane id='1' selection-relaxation-option='selection-relaxation-allow' y-axis-name='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000001:qk]'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            <encodings>
+              <color column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000001:qk]' />
+            </encodings>
+          </pane>
+          <pane id='2' selection-relaxation-option='selection-relaxation-allow' y-axis-name='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000006:qk]'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Line' />
+            <encodings>
+            </encodings>
+            <style>
+              <style-rule element='mark'>
+                <format attr='mark-color' value='#333333' />
+                <format attr='size' value='1.5' />
+              </style-rule>
+            </style>
+          </pane>
+        </panes>
+        <rows>([federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000001:qk] + [federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000006:qk])</rows>
+        <cols>[federated.0fmiweather0anomaly0000000].[tmn:month_start:qk]</cols>
+      </table>
+    </worksheet>
+    <worksheet name="Data quality over time">
+  <layout-options>
+    <title>
+      <formatted-text>
+        <run bold='true' fontsize='11'>Data quality: flagged hours and months left out of the anomalies</run>
+      </formatted-text>
+    </title>
+  </layout-options>
+      <table>
+        <view>
+          <datasources>
+            <datasource caption='station_month_anomaly' name='federated.0fmiweather0anomaly0000000' />
+          </datasources>
+        <datasource-dependencies datasource='federated.0fmiweather0anomaly0000000'>
+          <column caption="FMISID" datatype='string' name='[fmisid]' role='dimension' type='nominal' />
+          <column caption="Station name" datatype='string' name='[station_name]' role='dimension' type='nominal' />
+          <column caption="Municipality" datatype='string' name='[municipality]' role='dimension' type='nominal' />
+          <column caption="Latitude" datatype='real' name='[latitude]' role='dimension' type='quantitative' semantic-role='[Geographical].[Latitude]' />
+          <column caption="Longitude" datatype='real' name='[longitude]' role='dimension' type='quantitative' semantic-role='[Geographical].[Longitude]' />
+          <column caption="Latitude band" datatype='string' name='[latitude_band]' role='dimension' type='nominal' />
+          <column caption="Month" datatype='date' name='[month_start]' role='dimension' type='ordinal' />
+          <column caption="Year" datatype='integer' name='[year]' role='dimension' type='ordinal' />
+          <column caption="Calendar month" datatype='integer' name='[month]' role='dimension' type='ordinal' />
+          <column datatype='boolean' name='[in_reference_period]' role='dimension' type='nominal' />
+          <column datatype='integer' name='[days_in_month]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[tavg_days]' role='measure' type='quantitative' />
+          <column datatype='boolean' name='[tavg_reliable]' role='dimension' type='nominal' />
+          <column datatype='real' name='[tavg_mean_c]' role='measure' type='quantitative' />
+          <column datatype='real' name='[reference_tavg_c]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[reference_years]' role='measure' type='quantitative' />
+          <column datatype='real' name='[tavg_anomaly_c]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[hours_expected]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[hours_present]' role='measure' type='quantitative' />
+          <column datatype='integer' name='[hours_flagged]' role='measure' type='quantitative' />
+          <column datatype='real' name='[coverage_pct]' role='measure' type='quantitative' />
+          <column datatype='real' name='[flagged_pct]' role='measure' type='quantitative' />
+          <column datatype='boolean' name='[is_silent]' role='dimension' type='nominal' />
+          <column caption="Anomaly °C" datatype='real' default-format='n+#,##0.0" °C";-#,##0.0" °C"' name='[Calculation_0000000000000001]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="MEDIAN([tavg_anomaly_c])" />
+          </column>
+          <column caption="Flagged share" datatype='real' default-format="p0.00%" name='[Calculation_0000000000000002]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="SUM([hours_flagged]) / SUM([hours_present])" />
+          </column>
+          <column caption="Coverage" datatype='real' default-format="p0.0%" name='[Calculation_0000000000000003]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="SUM([hours_present]) / SUM([hours_expected])" />
+          </column>
+          <column caption="Months without anomaly" datatype='integer' default-format="n#,##0" name='[Calculation_0000000000000004]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="SUM(IIF(ISNULL([tavg_anomaly_c]), 1, 0))" />
+          </column>
+          <column caption="Excluded share" datatype='real' default-format="p0.0%" name='[Calculation_0000000000000005]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="[Calculation_0000000000000004] / COUNT([fmisid])" />
+          </column>
+          <column caption="Anomaly, 12-month mean" datatype='real' default-format='n+#,##0.0" °C";-#,##0.0" °C"' name='[Calculation_0000000000000006]' role='measure' type='quantitative'>
+            <calculation class='tableau' formula="WINDOW_AVG([Calculation_0000000000000001], -11, 0)" />
+          </column>
+          <column caption="Station" datatype='string' name='[Calculation_0000000000000007]' role='dimension' type='nominal'>
+            <calculation class='tableau' formula='IFNULL([station_name], "FMISID " + [fmisid])' />
+          </column>
+            <column-instance column='[month_start]' derivation='Month-Trunc' name='[tmn:month_start:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[Calculation_0000000000000002]' derivation='User' name='[usr:Calculation_0000000000000002:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[Calculation_0000000000000005]' derivation='User' name='[usr:Calculation_0000000000000005:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[Calculation_0000000000000003]' derivation='User' name='[usr:Calculation_0000000000000003:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[Calculation_0000000000000004]' derivation='User' name='[usr:Calculation_0000000000000004:qk]' pivot='key' type='quantitative' />
+            <column-instance column='[fmisid]' derivation='Count' name='[cnt:fmisid:qk]' pivot='key' type='quantitative' />
+        </datasource-dependencies>
+          <aggregation value='true' />
+        </view>
+        <style>
+          <style-rule element='axis'>
+            <format attr='title' class='0' field='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000002:qk]' value='Flagged' />
+            <format attr='title' class='0' field='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000005:qk]' value='Left out' />
+            <format attr='title' class='0' field='[federated.0fmiweather0anomaly0000000].[tmn:month_start:qk]' value='' />
+          </style-rule>
+        </style>
+        <panes>
+          <pane selection-relaxation-option='selection-relaxation-allow'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Automatic' />
+            <encodings>
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000003:qk]' />
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000004:qk]' />
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[cnt:fmisid:qk]' />
+            </encodings>
+          </pane>
+          <pane id='1' selection-relaxation-option='selection-relaxation-allow' y-axis-name='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000002:qk]'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Line' />
+            <encodings>
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000003:qk]' />
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000004:qk]' />
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[cnt:fmisid:qk]' />
+            </encodings>
+            <style>
+              <style-rule element='mark'>
+                <format attr='mark-color' value='#4e79a7' />
+              </style-rule>
+            </style>
+          </pane>
+          <pane id='2' selection-relaxation-option='selection-relaxation-allow' y-axis-name='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000005:qk]'>
+            <view>
+              <breakdown value='auto' />
+            </view>
+            <mark class='Bar' />
+            <encodings>
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000003:qk]' />
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000004:qk]' />
+              <tooltip column='[federated.0fmiweather0anomaly0000000].[cnt:fmisid:qk]' />
+            </encodings>
+            <style>
+              <style-rule element='mark'>
+                <format attr='mark-color' value='#9c9c9c' />
+              </style-rule>
+            </style>
+          </pane>
+        </panes>
+        <rows>([federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000002:qk] / [federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000005:qk])</rows>
+        <cols>[federated.0fmiweather0anomaly0000000].[tmn:month_start:qk]</cols>
+      </table>
+    </worksheet>
+  </worksheets>
+  <dashboards>
+    <dashboard name="FMI weather dashboard">
+      <style />
+      <size maxheight='800' maxwidth='1200' minheight='800' minwidth='1200' sizing-mode='fixed' />
+      <zones>
+        <zone h='100000' id='1' type-v2='layout-basic' w='100000' x='0' y='0'>
+        <zone id='3' type-v2='text' x='1000' y='250' w='53333' h='4250'>
+          <formatted-text>
+            <run bold='true' fontcolor='#1f1f1f' fontsize='16'>Finland's weather stations 2016–2026</run>
+          </formatted-text>
+          <zone-style>
+            <format attr='border-style' value='none' />
+            <format attr='margin' value='2' />
+          </zone-style>
+        </zone>
+        <zone id='11' type-v2='text' x='1000' y='4500' w='53333' h='3500'>
+          <formatted-text>
+            <run fontcolor='#555555' fontsize='12'>Monthly temperature anomalies and data quality</run>
+          </formatted-text>
+          <zone-style>
+            <format attr='border-style' value='none' />
+            <format attr='margin' value='2' />
+          </zone-style>
+        </zone>
+        <zone id='4' mode='slider' name='Anomaly over time' param='[federated.0fmiweather0anomaly0000000].[none:year:qk]' type-v2='filter' x='55000' y='500' w='21833' h='7500'>
+          <zone-style>
+            <format attr='margin' value='4' />
+          </zone-style>
+        </zone>
+        <zone id='5' mode='checkdropdown' name='Map' param='[federated.0fmiweather0anomaly0000000].[none:latitude_band:nk]' type-v2='filter' values='database' x='77500' y='500' w='21833' h='7500'>
+          <zone-style>
+            <format attr='margin' value='4' />
+          </zone-style>
+        </zone>
+        <zone id='6' name='Map' x='667' y='8250' w='37667' h='73750'>
+          <zone-style>
+            <format attr='margin' value='4' />
+          </zone-style>
+        </zone>
+        <zone id='7' name='Map' param='[federated.0fmiweather0anomaly0000000].[usr:Calculation_0000000000000001:qk]' type-v2='color' x='667' y='82000' w='37667' h='7250'>
+          <zone-style>
+            <format attr='margin' value='4' />
+          </zone-style>
+        </zone>
+        <zone id='8' name='Anomaly over time' x='39000' y='8250' w='60333' h='47500'>
+          <zone-style>
+            <format attr='margin' value='4' />
+          </zone-style>
+        </zone>
+        <zone id='9' name='Data quality over time' x='39000' y='56000' w='60333' h='33250'>
+          <zone-style>
+            <format attr='margin' value='4' />
+          </zone-style>
+        </zone>
+        <zone id='10' type-v2='text' x='1000' y='89500' w='98000' h='10250'>
+          <formatted-text>
+            <run fontcolor='#555555' fontsize='8'>Anomaly: a month's mean temperature minus the same station's 2016–2025 mean for that calendar month (a 10-year reference, not a 30-year normal). Only months with at least 20 days of well-covered daily means; 494 of 21,736 station-months are left out. Flagged share: station-hours with at least one quality flag, out of those received. Data: Finnish Meteorological Institute open data, CC BY 4.0. Pipeline: github.com/MedalKing/fmi-weather-lakehouse</run>
+          </formatted-text>
+          <zone-style>
+            <format attr='border-color' value='#e0e0e0' />
+            <format attr='border-style' value='solid' />
+            <format attr='border-width' value='0' />
+            <format attr='margin' value='4' />
+          </zone-style>
+        </zone>
+        </zone>
+      </zones>
+    </dashboard>
+  </dashboards>
+  <windows source-height='30'>
+    <window class='dashboard' maximized='true' name="FMI weather dashboard">
+      <viewpoints>
+        <viewpoint name='Anomaly over time'>
+          <zoom type='entire-view' />
+        </viewpoint>
+        <viewpoint name='Data quality over time'>
+          <zoom type='entire-view' />
+        </viewpoint>
+        <viewpoint name='Map'>
+          <zoom type='entire-view' />
+        </viewpoint>
+      </viewpoints>
+      <active id='-1' />
+      <device-preview />
+    </window>
+  </windows>
+</workbook>
