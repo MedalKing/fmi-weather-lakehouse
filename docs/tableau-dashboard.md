@@ -9,12 +9,12 @@ Built in Tableau Public Desktop (Windows or macOS) and published to Tableau Publ
 
 ## The data
 
-One row per station and month, 2016-01 to 2025-12: 23,114 rows, 211 stations, 2.9 MB.
+One row per station and month, 2016-01 to 2026-11: 25,237 rows, 213 stations, 3.4 MB. The months from 2026 are compared with the 2016–2025 reference, so they're true out-of-reference anomalies.
 
 | Field | Meaning |
 |---|---|
 | `fmisid`, `station_name`, `municipality` | Station. `station_name` is empty for the 36 stations outside FMI's station list. |
-| `latitude`, `longitude`, `latitude_band` | Coordinates for the 175 stations in FMI's station list; the band is `unknown` for the others. |
+| `latitude`, `longitude`, `latitude_band` | Coordinates for the 177 stations in FMI's station list; the band is `unknown` for the others. |
 | `month_start`, `year`, `month` | The month (`month_start` is its first day). |
 | `tavg_mean_c` | The month's mean temperature, over the days whose mean rests on at least 20 of 24 hours. |
 | `tavg_days`, `tavg_reliable` | Those days, and whether there are at least 20 of them. |
@@ -24,7 +24,7 @@ One row per station and month, 2016-01 to 2025-12: 23,114 rows, 211 stations, 2.
 | `coverage_pct`, `flagged_pct` | The same as percentages for this one month. Use the hours to aggregate (below), not these. |
 | `is_silent`, `in_reference_period` | No data at all that month; month within 2016–2025. |
 
-**The anomaly is against a 10-year reference, not a 30-year climate normal.** It says how a month compares with the same station's 2016–2025 decade. By construction, a station's anomalies for one calendar month average to zero over 2016–2025 (a dbt test checks this), so the chart shows which years stood out within the decade, not a long-term warming trend. Say so on the dashboard.
+**The anomaly is against a 10-year reference, not a 30-year climate normal.** It says how a month compares with the same station's 2016–2025 decade. By construction, a station's anomalies for one calendar month average to zero over 2016–2025 (a dbt test checks this), so the chart shows which years stood out within the decade, not a long-term warming trend. The months after 2025 aren't part of the reference. Say so on the dashboard.
 
 ## 1. Connect
 
@@ -35,7 +35,7 @@ One row per station and month, 2016-01 to 2025-12: 23,114 rows, 211 stations, 2.
    - `latitude`: **Geographic Role → Latitude**; `longitude`: **Geographic Role → Longitude**.
    - `tavg_reliable`, `is_silent`, `in_reference_period`: **Boolean**, if they came in as strings.
    - If `Enontekiö` shows as garbled text, set the file's **Character Set** to UTF-8 (right-click the table → Text File Properties).
-3. **Add a data source filter** (top right of the Data Source tab): `latitude_band` excludes `unknown`. Then the map and the charts use the same 175 stations. Without it, the charts include 36 stations the map can't show.
+3. **Add a data source filter** (top right of the Data Source tab): `latitude_band` excludes `unknown`. Then the map and the charts use the same 177 stations. Without it, the charts include 36 stations the map can't show.
 
 Tableau shows field names in title case, for example `Tavg Anomaly C` for `tavg_anomaly_c`. The formulas below use the CSV names; pick the field from the list, and Tableau fills in its display name.
 
@@ -54,7 +54,7 @@ Create each with **Analysis → Create Calculated Field**:
 | `Station` | `IFNULL([station_name], "FMISID " + [fmisid])` | |
 
 - **Why the median:** with one station selected, it's that station's anomaly. Across stations, one broken sensor can't pull it.
-- **Why hours, not `AVG([flagged_pct])`:** a station-month with few hours would count as much as a full one. The hour-weighted share matches the pipeline's own figures, 0.97 % flagged over all stations.
+- **Why hours, not `AVG([flagged_pct])`:** a station-month with few hours would count as much as a full one. The hour-weighted share matches the pipeline's own figures: 0.96 % flagged over all stations and months (0.97 % over 2016–2025, as in silver).
 
 ## 3. Sheets
 
@@ -89,12 +89,12 @@ Use one diverging palette for every anomaly colour: **Color → Edit Colors → 
 
 - **Size:** Fixed, 1200 × 800 (it fits Tableau Public's embed well).
 - **Layout:**
-  - **Title** across the top: "Finland's weather stations 2016–2025: monthly temperature anomalies and data quality".
+  - **Title** across the top: "Finland's weather stations 2016–2026: monthly temperature anomalies and data quality".
   - **Left (about 40 %):** `Map`, with the colour legend under it.
   - **Right, top (about 60 % of the height):** `Anomaly over time`.
   - **Right, bottom:** `Data quality over time`.
   - **Footer:** a text box with the method and the source:
-    > Anomaly: a month's mean temperature minus the same station's 2016–2025 mean for that calendar month (a 10-year reference, not a 30-year normal). Only months with at least 20 days of well-covered daily means; 397 of 19,836 station-months are left out. Flagged share: station-hours with at least one quality flag, out of those received. Data: Finnish Meteorological Institute open data, CC BY 4.0. Pipeline: github.com/MedalKing/fmi-weather-lakehouse
+    > Anomaly: a month's mean temperature minus the same station's 2016–2025 mean for that calendar month (a 10-year reference, not a 30-year normal). Only months with at least 20 days of well-covered daily means; 494 of 21,736 station-months are left out. Flagged share: station-hours with at least one quality flag, out of those received. Data: Finnish Meteorological Institute open data, CC BY 4.0. Pipeline: github.com/MedalKing/fmi-weather-lakehouse
 - **Filters**, shown at the top right, each set to **Apply to Worksheets → All Using This Data Source**:
   - `month_start` as **Range of Dates** (or `year` as a range slider): the map then shows the median anomaly for the chosen period.
   - `latitude_band`: multiple values, dropdown.
@@ -104,15 +104,15 @@ Use one diverging palette for every anomaly colour: **Color → Edit Colors → 
 
 With the data source filter on and nothing selected, Tableau should show:
 
-- Station-months: 19,836, from 175 stations. 167 of them have anomalies, and 397 station-months (2.0 %) have none.
-- Flagged share over everything: 0.98 %. Coverage: 99.1 %.
-- The warmest month: January 2020, median anomaly +5.4 °C over 163 stations. The coldest: January 2016, −5.8 °C (156 stations).
-- The warmest year by median anomaly: 2020 (+1.4 °C), then 2025 (+1.2 °C).
-- The highest flagged share by station: Muonio Laukukero (8.85 %), then Enontekiö Kilpisjärvi Saana (8.64 %). By month: January 2021 (4.73 %).
+- Station-months: 21,736, from 177 stations. 167 of them have anomalies, and 494 station-months (2.3 %) have none.
+- Flagged share over everything: 0.97 %. Coverage: 99.1 %.
+- The warmest month: January 2020, median anomaly +5.4 °C over 163 stations. The coldest: February 2026, −6.7 °C (164 stations), then January 2016, −5.8 °C.
+- The warmest year by median anomaly: 2020 (+1.4 °C), then 2025 (+1.2 °C). 2026 so far (January–November): +0.5 °C.
+- The highest flagged share by station: Muonio Laukukero (8.42 %), then Enontekiö Kilpisjärvi Saana (8.08 %). By month: January 2021 (4.73 %).
 
 If one of these is off, check the data source filter, the field types and that `Anomaly °C` uses MEDIAN.
 
-These are from the 2016–2025 extract. A re-export from Databricks also includes the months since 2026-01, which all fall outside the reference, so the checks above change slightly.
+These are from the extract exported on 2026-12-07 (data to November 2026). After the next monthly update, a re-export adds a month, and the figures change slightly.
 
 ## 6. Publish
 
@@ -124,7 +124,7 @@ These are from the 2016–2025 extract. A re-export from Databricks also include
 ## Re-exporting
 
 ```bash
-# From Databricks, once dbt build has run there (reads workspace.fmi_weather_dbt.station_month_anomaly):
+# From Databricks, once dbt build has run there (reads workspace.fmi_weather_dbt.station_month_anomaly; --schema for another):
 python scripts/export_dashboard_extract.py --source databricks
 # From the local gold tables, with dbt's singular tests run on them:
 python scripts/export_dashboard_extract.py --source local --delta-dir data/delta --check

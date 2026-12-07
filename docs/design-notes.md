@@ -268,11 +268,13 @@ dbt source freshness --profiles-dir .
 - **The anomaly:** a month's mean temperature (over its days with a well-covered mean) minus the station's mean for the same calendar month over the reference years.
   - **Reference:** 2016–2025, the dbt vars `anomaly_reference_first_year` and `_last_year`. Ten years is all the data has; it's not a 30-year normal, and the months being compared are part of it.
   - **A reliable month** has at least 20 days with a well-covered mean (`anomaly_min_days`). An anomaly needs at least 5 reliable reference months (`anomaly_min_reference_years`).
-  - In 2016–2025 that gives anomalies for 22,498 of 23,114 station-months at 200 of 211 stations. Of the 616 without one, 99 are silent, 307 have too few well-covered days, and 210 lack reference months.
-- **Hours, not only percentages:** the model carries `hours_expected`, `hours_present` and `hours_flagged`, so the dashboard weights its shares by hours. Over all station-months, that gives 0.97 % of the hours flagged and 99.0 % present, as in silver.
-- **Coordinates:** from `gold_daily`, constant per station. The 36 stations outside FMI's station list have none and are in the band `unknown`. The dashboard leaves them out, so the map and the charts show the same 175 stations.
+  - From 2016 to November 2026, that gives anomalies for 24,512 of 25,237 station-months, at 200 of 213 stations. Of the 725 without one, 109 are silent, 336 have too few well-covered days, and 280 lack reference months.
+- **Hours, not only percentages:** the model carries `hours_expected`, `hours_present` and `hours_flagged`, so the dashboard weights its shares by hours. Over 2016–2025, that gives 0.97 % of the hours flagged and 99.0 % present, as in silver.
+- **Coordinates:** from `gold_daily`, constant per station. The 36 stations outside FMI's station list have none and are in the band `unknown`. The dashboard leaves them out, so the map and the charts show the same 177 stations.
 - **Two sources, one SQL:** with `--source databricks`, the script reads the table that `dbt build` wrote. With `--source local`, it reads the gold Delta tables with delta-rs, renders every dbt model's Jinja (`ref`, `source`, `var` and `config`, all the models use) and runs them as DuckDB views. With `--check`, it also runs the singular tests. On the 2016–2025 local tables it reproduces the Databricks figures above: 23,114 station-months, 99 silent, 99.0 % of hours present, and the same RMSE medians by band.
-- **First export (2026-12-07):** local, because the Databricks workspace refused to start the SQL warehouse that day (`DENY_NEW_AND_EXISTING_RESOURCES`, reason `INACTIVE`). The six singular tests passed, and the CSV has 23,114 rows (2.9 MB).
+- **First export (2026-12-07):** from Databricks, after `dbt build` passed 98 of 98 (7 models, 91 tests) into a dev schema: 25,237 rows (3.4 MB), 2016-01 to 2026-11.
+  - The workspace first refused to start the warehouse (`DENY_NEW_AND_EXISTING_RESOURCES`, reason `INACTIVE`). Signing in to the workspace UI reactivated it.
+  - Before that, the local export had passed the six singular tests. Its 23,114 rows match the Databricks export's 2016–2025 rows exactly, apart from ±0.01 °C rounding in a few means and anomalies.
 
 ## Databricks job
 

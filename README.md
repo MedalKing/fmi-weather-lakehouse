@@ -154,15 +154,15 @@ cd dbt && dbt build --profiles-dir . && dbt source freshness --profiles-dir .
 -->
 
 One page, two questions: how warm or cold was each month, and where; and how much of that rests on good data.
-- **Map:** the 175 stations with coordinates, coloured by their median temperature anomaly over the chosen period.
+- **Map:** the 177 stations with coordinates, coloured by their median temperature anomaly over the chosen period.
 - **Over time:** the median anomaly over stations per month, with a 12-month mean. Clicking a station shows its own.
 - **Data quality:** the share of station-hours with a quality flag, and the station-months left out of the anomalies, per month.
 
-**The anomaly** is a month's mean temperature minus the same station's mean for that calendar month over 2016–2025. That's a 10-year reference, not a 30-year climate normal, so it shows which months stood out within the decade, not a long-term trend. A month counts only if at least 20 of its days have a mean resting on at least 20 of 24 hours. In 2016–2025, that leaves out 397 of the 19,836 station-months of the mapped stations (2.0 %).
+**The anomaly** is a month's mean temperature minus the same station's mean for that calendar month over 2016–2025. That's a 10-year reference, not a 30-year climate normal, so it shows which months stood out within the decade, not a long-term trend. A month counts only if at least 20 of its days have a mean resting on at least 20 of 24 hours. That leaves out 494 of the 21,736 station-months of the mapped stations (2.3 %), 2016 to November 2026.
 
-**What it shows,** among other things: January 2020 was the warmest month relative to the decade (median +5.4 °C over 163 stations) and January 2016 the coldest (−5.8 °C). 0.98 % of the mapped stations' hours carry a quality flag, but two Lapland fell stations, Muonio Laukukero and Enontekiö Kilpisjärvi Saana, are near 9 %.
+**What it shows,** among other things: January 2020 was the warmest month relative to the decade (median +5.4 °C over 163 stations), and February 2026 the coldest (−6.7 °C over 164). 0.97 % of the mapped stations' hours carry a quality flag, but two Lapland fell stations, Muonio Laukukero and Enontekiö Kilpisjärvi Saana, are above 8 %.
 
-**How it's made:** the dbt model `station_month_anomaly` is exported to [`dashboard/station_month_anomaly.csv`](dashboard/station_month_anomaly.csv) (23,114 rows, 2.9 MB) by [`scripts/export_dashboard_extract.py`](scripts/export_dashboard_extract.py). It reads the model from Databricks, or runs the same dbt SQL in DuckDB on the local gold tables. The workbook is built in Tableau Public Desktop by the [build guide](docs/tableau-dashboard.md).
+**How it's made:** the dbt model `station_month_anomaly` is exported to [`dashboard/station_month_anomaly.csv`](dashboard/station_month_anomaly.csv) (25,237 rows, 3.4 MB) by [`scripts/export_dashboard_extract.py`](scripts/export_dashboard_extract.py). It reads the model from Databricks, or runs the same dbt SQL in DuckDB on the local gold tables. The workbook is built in Tableau Public Desktop by the [build guide](docs/tableau-dashboard.md).
 
 ## Run it locally
 
