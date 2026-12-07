@@ -213,6 +213,7 @@ Where the differences come from:
 | `station_monthly` | table | Per station-month: mean and extreme temperatures from the well-covered days, a precipitation total when every day has one, and the month's coverage and flagged share. Over 2016 to November 2026 (131 months), 25,237 rows from 213 stations, 109 of them silent months |
 | `station_dq_summary` | table | Per station over its whole period: coverage, silent months, months below 90 %, flagged share |
 | `baseline_error_by_band` | table | Median RMSE of persistence and the linear model, and skill, by latitude band |
+| `station_month_anomaly` | table | Per station-month: the mean temperature against the station's own 2016–2025 mean for that calendar month, with hours present and flagged. The extract for the Tableau dashboard ([below](#dashboard-extract)) |
 
 **Latitude bands, not regions.** FMI's `region` is the municipality: 115 values for 196 scored stations, and null for the 30 stations outside the station list. That's too fine to compare by. Latitude bands show the gradient from the south coast to Lapland:
 
@@ -225,13 +226,15 @@ Where the differences come from:
 | 68° N and above | 16 | 3.57 °C | 3.37 °C | 5.4 % |
 | no coordinates | 30 | 2.80 °C | 2.65 °C | 6.4 % |
 
-**Tests.** 77 data tests in `dbt build`:
+**Tests.** 91 data tests in `dbt build`:
 - **Generic:** unique keys, `not_null`, `accepted_values` (the feature split, the latitude bands), `relationships` between models, and ranges (hours 0–24, months 1–12, percentages 0–100, RMSE ≥ 0).
   - The multi-column unique key and the range test are two small generic tests in `dbt/tests/generic`, so the project has no package dependency.
 - **Singular:**
   - a day's minimum temperature is never above its maximum;
   - a month never has more hours present than expected;
-  - a station-month never has more days than the calendar month, and a silent month has none.
+  - a station-month never has more days than the calendar month, and a silent month has none;
+  - a month has an anomaly exactly when it's reliable and has at least 5 reference months;
+  - within the reference years, a station's anomalies for one calendar month average to zero (within 0.01 °C, the rounding of the monthly means).
 - **Warn-only:** the linear model's RMSE is not above persistence's at any station. That's true at all 196 stations today, but it's a finding about the data, not a rule. A station where it stops holding is worth a look, not a broken build.
 - **Freshness**, a separate command (`dbt source freshness`): `gold_daily` warns once its last day is more than 35 days old and errors after 65. The job runs on the 3rd of each month and brings it up to the 1st, so between runs it is at most 33 days old. A warning means a monthly update is overdue, and an error means about two are. The check runs wherever dbt runs: at the end of the job, and in any manual run. If the job itself stops, the job's own failure is the signal.
 
@@ -258,6 +261,18 @@ dbt source freshness --profiles-dir .
 ```
 
 **The bundle's sync excludes.** The bundle used to exclude `tests/**` from the workspace copy. The CLI matches that pattern at any depth, even with a leading `/`, so it also dropped `dbt/tests`, and the first dbt task failed on the missing generic tests. The excludes now name what's in the root `tests/` (`tests/*.py`, `tests/fixtures/**`) instead of the folder.
+
+### Dashboard extract
+
+`station_month_anomaly` feeds the [Tableau dashboard](tableau-dashboard.md), as a CSV written by `scripts/export_dashboard_extract.py`.
+- **The anomaly:** a month's mean temperature (over its days with a well-covered mean) minus the station's mean for the same calendar month over the reference years.
+  - **Reference:** 2016–2025, the dbt vars `anomaly_reference_first_year` and `_last_year`. Ten years is all the data has; it's not a 30-year normal, and the months being compared are part of it.
+  - **A reliable month** has at least 20 days with a well-covered mean (`anomaly_min_days`). An anomaly needs at least 5 reliable reference months (`anomaly_min_reference_years`).
+  - In 2016–2025 that gives anomalies for 22,498 of 23,114 station-months at 200 of 211 stations. Of the 616 without one, 99 are silent, 307 have too few well-covered days, and 210 lack reference months.
+- **Hours, not only percentages:** the model carries `hours_expected`, `hours_present` and `hours_flagged`, so the dashboard weights its shares by hours. Over all station-months, that gives 0.97 % of the hours flagged and 99.0 % present, as in silver.
+- **Coordinates:** from `gold_daily`, constant per station. The 36 stations outside FMI's station list have none and are in the band `unknown`. The dashboard leaves them out, so the map and the charts show the same 175 stations.
+- **Two sources, one SQL:** with `--source databricks`, the script reads the table that `dbt build` wrote. With `--source local`, it reads the gold Delta tables with delta-rs, renders every dbt model's Jinja (`ref`, `source`, `var` and `config`, all the models use) and runs them as DuckDB views. With `--check`, it also runs the singular tests. On the 2016–2025 local tables it reproduces the Databricks figures above: 23,114 station-months, 99 silent, 99.0 % of hours present, and the same RMSE medians by band.
+- **First export (2026-12-07):** local, because the Databricks workspace refused to start the SQL warehouse that day (`DENY_NEW_AND_EXISTING_RESOURCES`, reason `INACTIVE`). The six singular tests passed, and the CSV has 23,114 rows (2.9 MB).
 
 ## Databricks job
 

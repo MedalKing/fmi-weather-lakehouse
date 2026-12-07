@@ -15,6 +15,7 @@ with days as (
         avg(case when minmax_well_covered then tmin_c end) as tmin_mean_c,
         max(case when minmax_well_covered then tmax_c end) as tmax_highest_c,
         min(case when minmax_well_covered then tmin_c end) as tmin_lowest_c,
+        count_if(tavg_well_covered) as tavg_days,
         avg(case when tavg_well_covered then tavg_c end) as tavg_mean_c,
         count_if(precip_well_covered) as precip_days,
         sum(case when precip_well_covered then precip_mm end) as precip_sum_mm
@@ -38,12 +39,16 @@ select
     round(days.tmin_mean_c, 2) as tmin_mean_c,
     days.tmax_highest_c,
     days.tmin_lowest_c,
+    coalesce(days.tavg_days, 0) as tavg_days,
     round(days.tavg_mean_c, 2) as tavg_mean_c,
     coalesce(days.precip_days, 0) as precip_days,
     -- A monthly total only when every day of the month has a well-covered total.
     case
         when days.precip_days = day(last_day(dq.month_start)) then round(days.precip_sum_mm, 1)
     end as precip_total_mm,
+    dq.hours_expected,
+    dq.hours_present,
+    dq.hours_flagged,
     dq.coverage_pct,
     dq.flagged_pct,
     dq.is_silent

@@ -14,6 +14,12 @@ vars:
   # Where the pipeline writes its tables (databricks.yml: catalog and schema).
   source_catalog: workspace
   source_schema: fmi_weather
+  # station_month_anomaly: the reference years for each station's monthly means, the
+  # well-covered days a month needs, and the reference months an anomaly needs.
+  anomaly_reference_first_year: 2016
+  anomaly_reference_last_year: 2025
+  anomaly_min_days: 20
+  anomaly_min_reference_years: 5
 
 models:
   fmi_weather:

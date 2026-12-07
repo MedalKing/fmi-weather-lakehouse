@@ -28,6 +28,12 @@ models:
           - not_null
           - within_range:
               arguments: {min_value: 0, max_value: 31}
+      - name: tavg_days
+        description: Days whose mean temperature rests on at least 20 hours.
+        data_tests:
+          - not_null
+          - within_range:
+              arguments: {min_value: 0, max_value: 31}
       - name: precip_total_mm
         description: >-
           Null unless every day of the month has a well-covered total, including for
@@ -90,3 +96,61 @@ models:
         data_tests:
           - within_range:
               arguments: {max_value: 1}
+
+  - name: station_month_anomaly
+    description: >-
+      Per station and month: the mean temperature, the station's own mean for that
+      calendar month over the reference years (2016-2025 by default), the anomaly, and
+      the month's coverage and flagged share. The extract for the Tableau dashboard. A
+      month counts if at least 20 of its days have a well-covered mean, and an anomaly
+      needs at least 5 such months in the reference years.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [fmisid, month_start]
+    columns:
+      - name: fmisid
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('station_monthly')
+                field: fmisid
+      - name: month_start
+        data_tests: [not_null]
+      - name: latitude_band
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['<62N', '62-64N', '64-66N', '66-68N', '>=68N', unknown]
+      - name: tavg_reliable
+        description: At least 20 days with a well-covered mean temperature.
+        data_tests: [not_null]
+      - name: reference_years
+        description: Reliable months of the same calendar month in the reference years.
+        data_tests:
+          - not_null
+          - within_range:
+              arguments: {min_value: 0, max_value: 10}
+      - name: tavg_anomaly_c
+        description: >-
+          Mean temperature minus the station's reference mean for that calendar month.
+          Null unless the month is reliable and has at least 5 reference months.
+        data_tests:
+          - within_range:
+              arguments: {min_value: -20, max_value: 20}
+
+exposures:
+  - name: tableau_weather_dashboard
+    label: FMI weather anomalies and data quality (Tableau Public)
+    type: dashboard
+    maturity: medium
+    description: >-
+      Tableau Public dashboard of monthly temperature anomalies by station (map and time
+      series) and data coverage. Built from a CSV export of station_month_anomaly
+      (scripts/export_dashboard_extract.py); see docs/tableau-dashboard.md.
+    owner:
+      name: MedalKing
+    depends_on:
+      - ref('station_month_anomaly')

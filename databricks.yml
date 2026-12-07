@@ -10,15 +10,16 @@ bundle:
 include:
   - resources/*.yml
 
-# The job runs the wheel; the workspace copy of the repo doesn't need the Python tests or
-# fixtures. These patterns match at any depth (a leading "/" doesn't anchor them), so they
-# name what's in tests/ rather than the folder: dbt/tests, the dbt project's SQL tests,
-# must still be synced for the dbt task.
+# The job runs the wheel; the workspace copy of the repo doesn't need the Python tests,
+# fixtures, scripts or the dashboard extract. These patterns match at any depth (a leading
+# "/" doesn't anchor them), so they name what's in tests/ rather than the folder:
+# dbt/tests, the dbt project's SQL tests, must still be synced for the dbt task.
 sync:
   exclude:
     - tests/*.py
     - tests/fixtures/**
     - scripts/**
+    - dashboard/**
 
 artifacts:
   default:

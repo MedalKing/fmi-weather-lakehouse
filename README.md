@@ -40,7 +40,8 @@ flowchart LR
   - broadcast joins;
   - `applyInPandas` for per-station models.
 - **Databricks:** an Asset Bundle deploys an eight-task Lakeflow job on serverless compute that updates itself monthly, with Unity Catalog tables and volumes, and MLflow tracking.
-- **dbt on top:** six models and 77 data tests on the gold tables, run by the same job on a SQL warehouse ([below](#dbt-on-the-gold-tables)).
+- **dbt on top:** seven models and 91 data tests on the gold tables, run by the same job on a SQL warehouse ([below](#dbt-on-the-gold-tables)).
+- **A Tableau dashboard:** monthly temperature anomalies by station and the data quality behind them, from a dbt model exported as CSV ([below](#dashboard)).
 - **Decisions backed by measurement:**
   - the daily figures follow FMI's own definitions, which were found by comparison with FMI's data;
   - the thesis's input leak was measured and removed;
@@ -127,11 +128,13 @@ A small dbt project in [`dbt/`](dbt/) reads the four gold tables as sources and 
 - **Models:**
   - three staging views;
   - `station_monthly`: temperatures, precipitation, coverage and flags per station-month;
+  - `station_month_anomaly`: each station-month's mean temperature against the station's own 2016–2025 mean for that calendar month, the extract for the [dashboard](#dashboard);
   - `station_dq_summary`: data quality per station over its whole period;
   - `baseline_error_by_band`: the next-day prediction error by latitude band, from 2.34 °C (median, linear model) south of 62° N to 3.37 °C north of 68° N.
-- **Tests:** 77 data tests, generic and singular:
+- **Tests:** 91 data tests, generic and singular:
   - unique keys, relationships and ranges;
-  - a day's minimum is never above its maximum.
+  - a day's minimum is never above its maximum;
+  - within 2016–2025, each station's anomalies for a calendar month average to zero.
 - **Freshness:** `dbt source freshness` warns when `gold_daily` is more than 35 days old, which means a monthly update is overdue, and fails after 65.
 - **Where it runs:** the job's last task runs it on the Serverless Starter Warehouse. CI parses it without credentials.
 
@@ -141,6 +144,25 @@ export DATABRICKS_HOST=https://<workspace>.cloud.databricks.com DATABRICKS_TOKEN
        DBT_DATABRICKS_HTTP_PATH=/sql/1.0/warehouses/<id>
 cd dbt && dbt build --profiles-dir . && dbt source freshness --profiles-dir .
 ```
+
+## Dashboard
+
+**Tableau Public:** [FMI weather anomalies and data quality](TABLEAU_PUBLIC_URL) <!-- replace TABLEAU_PUBLIC_URL with the published link -->
+
+<!-- Uncomment once the screenshot is in place:
+![The Tableau dashboard: a map of Finland's weather stations coloured by monthly temperature anomaly, the median anomaly per month 2016–2025, and the share of quality-flagged hours per month](docs/images/tableau-dashboard.png)
+-->
+
+One page, two questions: how warm or cold was each month, and where; and how much of that rests on good data.
+- **Map:** the 175 stations with coordinates, coloured by their median temperature anomaly over the chosen period.
+- **Over time:** the median anomaly over stations per month, with a 12-month mean. Clicking a station shows its own.
+- **Data quality:** the share of station-hours with a quality flag, and the station-months left out of the anomalies, per month.
+
+**The anomaly** is a month's mean temperature minus the same station's mean for that calendar month over 2016–2025. That's a 10-year reference, not a 30-year climate normal, so it shows which months stood out within the decade, not a long-term trend. A month counts only if at least 20 of its days have a mean resting on at least 20 of 24 hours. In 2016–2025, that leaves out 397 of the 19,836 station-months of the mapped stations (2.0 %).
+
+**What it shows,** among other things: January 2020 was the warmest month relative to the decade (median +5.4 °C over 163 stations) and January 2016 the coldest (−5.8 °C). 0.98 % of the mapped stations' hours carry a quality flag, but two Lapland fell stations, Muonio Laukukero and Enontekiö Kilpisjärvi Saana, are near 9 %.
+
+**How it's made:** the dbt model `station_month_anomaly` is exported to [`dashboard/station_month_anomaly.csv`](dashboard/station_month_anomaly.csv) (23,114 rows, 2.9 MB) by [`scripts/export_dashboard_extract.py`](scripts/export_dashboard_extract.py). It reads the model from Databricks, or runs the same dbt SQL in DuckDB on the local gold tables. The workbook is built in Tableau Public Desktop by the [build guide](docs/tableau-dashboard.md).
 
 ## Run it locally
 
