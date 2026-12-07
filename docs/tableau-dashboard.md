@@ -127,9 +127,9 @@ These are from the extract exported on 2026-12-07 (data to November 2026). After
 ## 6. Publish
 
 1. **File → Save to Tableau Public As…**, sign in, and name it "FMI weather anomalies and data quality".
-2. On the workbook's Tableau Public page: add the description (the footer text plus the GitHub link), and under **Settings** consider turning off "Show workbook sheets as tabs".
+2. On the workbook's Tableau Public page: add a description (at most 230 characters, so a short form of the footer) and the GitHub repo as the external link, and under **Settings** consider turning off "Show workbook sheets as tabs".
 3. Take a screenshot of the dashboard at 1200 × 800 and save it as `docs/images/tableau-dashboard.png`.
-4. Put the link in the README's [Dashboard](../README.md#dashboard) section, replacing `TABLEAU_PUBLIC_URL`.
+4. Put the link in the README's [Dashboard](../README.md#dashboard) section.
 
 ## Re-exporting
 

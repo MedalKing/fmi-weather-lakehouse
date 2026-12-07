@@ -147,7 +147,7 @@ cd dbt && dbt build --profiles-dir . && dbt source freshness --profiles-dir .
 
 ## Dashboard
 
-**Tableau Public:** [FMI weather anomalies and data quality](TABLEAU_PUBLIC_URL) <!-- replace TABLEAU_PUBLIC_URL with the published link -->
+**Tableau Public:** [FMI weather anomalies and data quality](https://public.tableau.com/app/profile/alexander.von.hertzen/viz/FMIweatheranomaliesanddataquality/FMIweatherdashboard)
 
 ![The Tableau dashboard: a map of Finland's weather stations coloured by monthly temperature anomaly, the median anomaly per month 2016–2026, and the share of quality-flagged hours per month](docs/images/tableau-dashboard.png)
 
