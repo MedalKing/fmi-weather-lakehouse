@@ -7,6 +7,16 @@ A one-page dashboard on [`dashboard/station_month_anomaly.csv`](../dashboard/sta
 
 Built in Tableau Public Desktop (Windows or macOS) and published to Tableau Public. Allow about 1–2 hours the first time.
 
+**Or generate it.** [`scripts/make_tableau_workbook.py`](../scripts/make_tableau_workbook.py) writes this workbook, [`dashboard/fmi_weather_dashboard.twb`](../dashboard/fmi_weather_dashboard.twb), with everything in sections 1–4, and a `.hyper` extract of the CSV next to it. Tableau Public only opens and publishes extract-based workbooks; the extract is generated, not committed. The Hyper API needs CPython 3.9–3.13:
+
+```bash
+py -3.13 -m venv .venv-tableau
+.venv-tableau\Scripts\python -m pip install tableauhyperapi
+.venv-tableau\Scripts\python scripts/make_tableau_workbook.py   # --checks adds sheets for section 5
+```
+
+It differs from the manual steps in two details: the period filter is a `year` slider, and the title runs over two lines. Then open the workbook and go on with section 6.
+
 ## The data
 
 One row per station and month, 2016-01 to 2026-11: 25,237 rows, 213 stations, 3.4 MB. The months from 2026 are compared with the 2016–2025 reference, so they're true out-of-reference anomalies.
@@ -119,7 +129,7 @@ These are from the extract exported on 2026-12-07 (data to November 2026). After
 1. **File → Save to Tableau Public As…**, sign in, and name it "FMI weather anomalies and data quality".
 2. On the workbook's Tableau Public page: add the description (the footer text plus the GitHub link), and under **Settings** consider turning off "Show workbook sheets as tabs".
 3. Take a screenshot of the dashboard at 1200 × 800 and save it as `docs/images/tableau-dashboard.png`.
-4. Put the link in the README's [Dashboard](../README.md#dashboard) section, replacing `TABLEAU_PUBLIC_URL`, and uncomment the image.
+4. Put the link in the README's [Dashboard](../README.md#dashboard) section, replacing `TABLEAU_PUBLIC_URL`.
 
 ## Re-exporting
 
